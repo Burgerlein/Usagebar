@@ -155,6 +155,27 @@ struct RefresherTests {
         #expect(sink.updates.isEmpty)
     }
 
+    @Test @MainActor func refreshNowAfterStopRunsNoCycle() async throws {
+        let store = try Store(path: ":memory:")
+        let indexer = CountingIndexer()
+        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        await r.stop()
+        await r.refreshNow()
+        #expect(indexer.runs == 0)
+    }
+
+    @Test @MainActor func startAfterStopRunsNoCycle() async throws {
+        let store = try Store(path: ":memory:")
+        let indexer = CountingIndexer()
+        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let sink = CapturingSink()
+        await r.stop()
+        await r.start(sink: sink, interval: .seconds(3600))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(indexer.runs == 0)
+        #expect(sink.updates.isEmpty)
+    }
+
     @Test func concurrentRefreshesRunIndexerOnce() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()

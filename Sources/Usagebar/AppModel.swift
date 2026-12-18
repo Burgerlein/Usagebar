@@ -102,14 +102,18 @@ final class AppModel: RefreshSink {
         guard persistsSettings else { return }
         generation += 1
         let generation = generation
-        let old = refresher
-        refresher = nil
-        aggregator = nil
         setupProblem = nil
-        reloadTask?.cancel()
+        let previous = reloadTask
+        previous?.cancel()
         reloadTask = Task { [weak self] in
+            // Chained: the previous reload (and its stop) must be finished before this one touches the database.
+            await previous?.value
+            guard let self else { return }
+            let old = self.refresher
+            self.refresher = nil
+            self.aggregator = nil
             if let old { await old.stop() }
-            guard let self, !Task.isCancelled, self.generation == generation else { return }
+            guard !Task.isCancelled, self.generation == generation else { return }
             do {
                 let discovered = ClaudeAccounts.discover(home: FileManager.default.homeDirectoryForCurrentUser)
                 self.discoveredAccounts = discovered

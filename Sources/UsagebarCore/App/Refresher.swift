@@ -43,6 +43,8 @@ public actor Refresher {
     private var sink: RefreshSink?
     private var inFlight: Task<Void, Never>?
     private var loop: Task<Void, Never>?
+    /// Terminal: once stopped, a refresher neither starts nor runs cycles again.
+    private var stopped = false
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
 
@@ -55,6 +57,7 @@ public actor Refresher {
     }
 
     public func refreshNow() async {
+        if stopped { return }
         if let inFlight { return await inFlight.value }
         let task = Task { await self.runCycle() }
         inFlight = task
@@ -63,21 +66,25 @@ public actor Refresher {
     }
 
     public func start(sink: RefreshSink, interval: Duration = .seconds(300)) {
+        guard !stopped else { return }
         loop?.cancel()
         self.sink = sink
         loop = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, await self?.isStopped == false {
                 await self?.refreshNow()
                 try? await Task.sleep(for: interval)
             }
         }
     }
 
+    private var isStopped: Bool { stopped }
+
     /// Replaces the account list (e.g. after a rename) for subsequent cycles.
     public func setAccounts(_ accounts: [ClaudeAccount]) { self.accounts = accounts }
 
     /// Cancels the loop, detaches the sink and waits for a cycle that is already running.
     public func stop() async {
+        stopped = true
         loop?.cancel()
         loop = nil
         sink = nil
@@ -98,6 +105,7 @@ public actor Refresher {
     }
 
     private func fetchClaude(_ at: Date) async -> [AccountState] {
+        let accounts = self.accounts
         let claude = self.claude
         let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
             for (i, account) in accounts.enumerated() {
