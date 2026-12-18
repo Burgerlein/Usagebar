@@ -56,20 +56,29 @@ public final class Store: Sendable {
 
     // MARK: Events
 
-    /// Returns the number of rows actually inserted (already known IDs are ignored).
+    /// Returns the number of genuinely new rows. A known ID keeps the maximum of each token count:
+    /// Claude streams the same message several times and only the last copy carries the final output count.
     @discardableResult
     public func insert(_ events: [UsageEvent]) throws -> Int {
         try db.write { db in
+            let exists = try db.cachedStatement(sql: "SELECT 1 FROM usage_event WHERE id = ?")
+            let upsert = try db.cachedStatement(sql: """
+                INSERT INTO usage_event
+                    (id, provider, model, ts, input, output, cache_write, cache_read, cache_write_1h)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    input = max(input, excluded.input),
+                    output = max(output, excluded.output),
+                    cache_write = max(cache_write, excluded.cache_write),
+                    cache_read = max(cache_read, excluded.cache_read),
+                    cache_write_1h = max(cache_write_1h, excluded.cache_write_1h)
+                """)
             var inserted = 0
             for e in events {
-                try db.execute(sql: """
-                    INSERT OR IGNORE INTO usage_event
-                        (id, provider, model, ts, input, output, cache_write, cache_read, cache_write_1h)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, arguments: [e.id, e.provider.rawValue, e.model, e.timestamp.timeIntervalSince1970,
-                                     e.tokens.input, e.tokens.output, e.tokens.cacheWrite, e.tokens.cacheRead,
-                                     e.tokens.cacheWrite1h])
-                inserted += db.changesCount
+                if try Bool.fetchOne(exists, arguments: [e.id]) == nil { inserted += 1 }
+                try upsert.execute(arguments: [e.id, e.provider.rawValue, e.model, e.timestamp.timeIntervalSince1970,
+                                               e.tokens.input, e.tokens.output, e.tokens.cacheWrite, e.tokens.cacheRead,
+                                               e.tokens.cacheWrite1h])
             }
             return inserted
         }

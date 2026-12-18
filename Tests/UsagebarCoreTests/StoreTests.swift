@@ -17,6 +17,20 @@ struct StoreTests {
         #expect(all[0] == event("a", at: 100))
     }
 
+    @Test func duplicateIDKeepsMaxTokenCountsAndCountsOnlyNewRows() throws {
+        let store = try Store(path: ":memory:")
+        func streamed(output: Int, cacheRead: Int) -> UsageEvent {
+            UsageEvent(id: "a", provider: .claude, model: "m", timestamp: Date(timeIntervalSince1970: 100),
+                       tokens: TokenUsage(input: 1, output: output, cacheWrite: 3, cacheRead: cacheRead, cacheWrite1h: 5))
+        }
+        #expect(try store.insert([streamed(output: 10, cacheRead: 9)]) == 1)
+        #expect(try store.insert([streamed(output: 300, cacheRead: 4)]) == 0)
+        #expect(try store.insert([streamed(output: 50, cacheRead: 2), event("b", at: 200)]) == 1)
+        let all = try store.events(from: .distantPast, to: .distantFuture)
+        #expect(all.count == 2)
+        #expect(all[0].tokens == TokenUsage(input: 1, output: 300, cacheWrite: 3, cacheRead: 9, cacheWrite1h: 5))
+    }
+
     @Test func oneHourCacheWritesRoundTrip() throws {
         let store = try Store(path: ":memory:")
         let e = UsageEvent(id: "x", provider: .claude, model: "m", timestamp: Date(timeIntervalSince1970: 5),
