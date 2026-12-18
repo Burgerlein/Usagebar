@@ -111,7 +111,8 @@ struct PopoverView: View {
         let claudeIndex = model.accounts[..<index].filter { $0.account.provider == .claude }.count
         let dollars: String? = switch provider {
         case .claude: nil
-        case .codex: model.moneyText(model.totals.byProviderToday[.codex]?.usd ?? 0)
+        // Further Codex logins share the Codex total (no per-login split); only the main tile shows it.
+        case .codex: state.account.key == "codex" ? model.moneyText(model.totals.byProviderToday[.codex]?.usd ?? 0) : nil
         case .gemini: model.totals.byProviderToday[.gemini].map { model.moneyText($0.usd) } ?? "–"
         }
         return AccountTile(state: state,

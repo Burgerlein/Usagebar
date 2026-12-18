@@ -1,14 +1,22 @@
 import SwiftUI
 import UsagebarCore
 
-/// One account: double ring, name, optional dollar line, both limit windows with reset time.
+/// One account. Every tile has the same fixed rows (ring area, name, money, two limit lines, two problem lines),
+/// so the values of all tiles in a row line up.
 struct AccountTile: View {
     let state: AccountState
     let color: Color
-    /// `nil` hides the dollar line (Claude tiles; their total appears once below the grid).
+    /// `nil`: Claude tiles and further Codex logins show a caption instead (their dollars are only known as a
+    /// provider total); Gemini shows "–".
     let dollars: String?
     let now: Date
     let calendar: Calendar
+
+    static let ringHeight: CGFloat = 76
+    private static let nameHeight: CGFloat = 17
+    private static let moneyHeight: CGFloat = 20
+    private static let linesHeight: CGFloat = 32
+    private static let problemHeight: CGFloat = 28
 
     private var fiveHour: LimitWindow? { state.snapshot?.windows.first { $0.minutes == Aggregator.fiveHourMinutes } }
     private var week: LimitWindow? { state.snapshot?.windows.first { $0.minutes == Aggregator.weekMinutes } }
@@ -19,66 +27,88 @@ struct AccountTile: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if perGroup {
-                HStack(spacing: 10) {
-                    ForEach(groups, id: \.name) { group in
-                        VStack(spacing: 2) {
-                            DoubleRing(outer: group.fiveHour?.effectivePercent(now: now) ?? 0,
-                                       inner: group.week?.effectivePercent(now: now) ?? 0,
-                                       color: color, size: 58)
-                            Text(group.name)
-                                .font(.system(size: 9.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.7)
-                        }
-                    }
-                }
-                .padding(.bottom, 6)
+            rings
+                .frame(height: Self.ringHeight)
                 .opacity(stale ? 0.45 : 1)
-            } else {
-                DoubleRing(outer: fiveHour?.effectivePercent(now: now) ?? 0,
-                           inner: week?.effectivePercent(now: now) ?? 0,
-                           color: color)
-                    .padding(.bottom, 6)
-                    .opacity(stale ? 0.45 : 1)
-            }
+                .padding(.bottom, 6)
             Text(state.name)
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
-            if let dollars {
-                Text(dollars)
-                    .font(.system(size: 15, weight: .bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .padding(.top, 4)
-            }
+                .frame(height: Self.nameHeight)
+            money
+                .frame(height: Self.moneyHeight)
+                .padding(.top, 2)
             VStack(spacing: 2) {
                 if perGroup {
-                    ForEach(groups, id: \.name) { group in groupLine(group) }
+                    if groups.isEmpty {
+                        windowLine("5h", nil, dotOpacity: 1)
+                        windowLine("Woche", nil, dotOpacity: 0.6)
+                    } else {
+                        ForEach(groups.prefix(2), id: \.name) { group in groupLine(group) }
+                    }
                 } else {
                     windowLine("5h", fiveHour, dotOpacity: 1)
                     windowLine("Woche", week, dotOpacity: 0.6)
                 }
             }
-            .padding(.top, 6)
+            .frame(height: Self.linesHeight, alignment: .top)
+            .padding(.top, 4)
             .opacity(stale ? 0.45 : 0.85)
-            if let problem = state.problem {
-                Text(problem)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .padding(.top, 5)
-            }
+            Text(state.problem ?? "")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.orange)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .frame(height: Self.problemHeight, alignment: .top)
+                .padding(.top, 3)
         }
         .padding(.horizontal, 8)
         .padding(.top, 12)
-        .padding(.bottom, 10)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.white.opacity(0.07), in: .rect(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
+    }
+
+    /// Double ring (outer 5h, inner week); Antigravity: one smaller labelled double ring per quota group.
+    /// Without a snapshot an empty placeholder ring.
+    @ViewBuilder private var rings: some View {
+        if perGroup, !groups.isEmpty {
+            HStack(spacing: 10) {
+                ForEach(groups, id: \.name) { group in
+                    VStack(spacing: 2) {
+                        DoubleRing(outer: group.fiveHour?.effectivePercent(now: now) ?? 0,
+                                   inner: group.week?.effectivePercent(now: now) ?? 0,
+                                   color: color, size: 60)
+                        Text(group.name)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                }
+            }
+        } else {
+            DoubleRing(outer: fiveHour?.effectivePercent(now: now) ?? 0,
+                       inner: week?.effectivePercent(now: now) ?? 0,
+                       color: color, size: Self.ringHeight, placeholder: state.snapshot == nil)
+        }
+    }
+
+    @ViewBuilder private var money: some View {
+        if let dollars {
+            Text(dollars)
+                .font(.system(size: 15, weight: .bold))
+                .monospacedDigit()
+                .lineLimit(1)
+        } else if state.account.provider != .gemini {
+            Text(state.account.provider == .claude ? "in Claude gesamt" : "in Codex gesamt")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else {
+            Text("–").font(.system(size: 15, weight: .bold))
+        }
     }
 
     /// "Gemini 0 % / 98 %" (5h / Woche); the rings show which is which.

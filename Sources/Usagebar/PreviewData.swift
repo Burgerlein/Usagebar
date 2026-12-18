@@ -31,6 +31,8 @@ enum PreviewData {
                   problem: "Login abgelaufen – Claude einmal starten"),
             state(.codex, "codex", "Codex", 2, 100, h(0.6), h(119.2)),
             geminiState(),
+            AccountState(account: AccountID(provider: .codex, key: "codex-managed"), name: "Codex Zweitlogin",
+                         snapshot: nil, problem: "Noch keine Limits"),
         ]
         let totals = Totals(
             today: Money(usd: 47.2, unpricedTokens: 1200),

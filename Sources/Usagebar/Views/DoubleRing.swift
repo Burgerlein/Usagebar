@@ -6,13 +6,15 @@ struct DoubleRing: View {
     let inner: Double
     let color: Color
     var size: CGFloat = 76
+    /// No data yet: empty tracks and "–" instead of a percent.
+    var placeholder = false
 
     var body: some View {
         let line = size * 0.085
         ZStack {
             ring(progress: outer, diameter: size * 0.84, line: line, opacity: 1)
             ring(progress: inner, diameter: size * 0.58, line: line, opacity: 0.75)
-            Text("\(Int(outer.rounded())) %")
+            Text(placeholder ? "–" : "\(Int(outer.rounded())) %")
                 .font(.system(size: max(9, size * 0.158), weight: .bold))
                 .monospacedDigit()
                 .lineLimit(1)
