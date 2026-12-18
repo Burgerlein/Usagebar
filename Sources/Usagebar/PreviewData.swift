@@ -60,7 +60,7 @@ enum PreviewData {
     private static let dailyPercent: [String: [Double]] = [
         "/a": [12, 14, 22, 35, 48, 63, 74, 78, 80, 9, 28, 41, 52, 61],
         "/b": [5, 5, 9, 14, 20, 22, 26, 30, 30, 2, 8, 15, 27, 35],
-        "antigravity": [0, 0, 3, 6, 10, 12, 12, 12, 12, 15, 18, 18, 18, 18],
+        "antigravity": [0, 0, 3, 6, 10, 12, 12, 12, 12, 15, 18, 18, 18, 98],
         "codex": [20, 20, 24, 31, 35, 40, 44, 44, 44, 46, 0, 0, 1, 1],
     ]
     /// Monthly [Claude, Gemini, Codex] dollars, oldest first; the last entry is the current month.
@@ -72,9 +72,11 @@ enum PreviewData {
     private static let weeklyPeak: [String: [Double]] = [
         "/a": [55, 62, 70, 81, 100, 74, 68, 92, 100, 100, 85, 77, 96, 61],
         "/b": [20, 25, 31, 28, 40, 36, 30, 45, 52, 48, 41, 38, 44, 35],
-        "antigravity": [5, 8, 12, 10, 14, 20, 22, 18, 25, 30, 24, 20, 22, 18],
+        "antigravity": [5, 8, 12, 10, 14, 20, 22, 18, 25, 30, 24, 20, 22, 98],
         "codex": [30, 35, 28, 40, 52, 48, 44, 60, 58, 46, 50, 44, 40, 1],
     ]
+    /// Recorded only since today (like a fresh installation): a single point.
+    private static let singlePointAccounts: Set<String> = ["antigravity"]
     private static let lineAccounts: [String: Provider] = [
         "/a": .claude, "/b": .claude, "antigravity": .gemini, "codex": .codex,
     ]
@@ -105,7 +107,8 @@ enum PreviewData {
         for (key, provider) in lineAccounts {
             let values = lineSource[key]!
             let n = monthly ? values.count : count
-            lines[AccountID(provider: provider, key: key)] = (0..<n).map { i in
+            let first = singlePointAccounts.contains(key) ? n - 1 : 0
+            lines[AccountID(provider: provider, key: key)] = (first..<n).map { i in
                 let date = monthly
                     ? calendar.date(byAdding: .weekOfYear, value: i - (n - 1), to: thisWeek)!
                     : calendar.date(byAdding: .day, value: i - (n - 1), to: current)!
