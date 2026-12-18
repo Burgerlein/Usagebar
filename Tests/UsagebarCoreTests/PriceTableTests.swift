@@ -43,3 +43,19 @@ private let testJSON = """
         #expect(t.price(for: "claude-opus-5-5") != nil)
     }
 }
+
+@Suite struct PriceTableForwardCompatTests {
+    @Test func unknownTopLevelNotesFieldIsIgnored() throws {
+        let json = """
+        {"asOf":"x","notes":"floor prices","extra":{"a":1},"models":{"m-1":{"input":3,"output":15,"cacheWrite":3.75,"cacheRead":0.3}}}
+        """.data(using: .utf8)!
+        let t = try PriceTable(json: json)
+        #expect(t.price(for: "m-1")?.input == 3)
+    }
+
+    @Test func bundledPricesCarryNotes() throws {
+        let url = try #require(Bundle.module.url(forResource: "prices", withExtension: "json"))
+        let obj = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
+        #expect((obj?["notes"] as? String)?.isEmpty == false)
+    }
+}

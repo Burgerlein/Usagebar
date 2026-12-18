@@ -1,5 +1,6 @@
 {
   "asOf": "2026-12-18",
+  "notes": "Standard short-context list prices only. Tiered long-context rates (Claude Haiku 5.5 above 100K prompt tokens; OpenAI above 272K input tokens) are not modeled, so these prices are a floor and costs for such requests are understated. OpenAI has no cache-write charge; cacheWrite equals input.",
   "models": {
     "claude-fable-5-1":  {"input": 10.0, "output": 50.0, "cacheWrite": 12.5,  "cacheRead": 0.25},
     "claude-fable-5":    {"input": 10.0, "output": 50.0, "cacheWrite": 12.5,  "cacheRead": 1.0},
@@ -9,7 +10,7 @@
     "claude-haiku-5-5":  {"input": 0.10, "output": 0.50, "cacheWrite": 0.125, "cacheRead": 0.01},
     "gpt-6.3-astra":     {"input": 8.0,  "output": 40.0, "cacheWrite": 8.0,   "cacheRead": 0.40},
     "gpt-6.2-sol":       {"input": 2.0,  "output": 10.0, "cacheWrite": 2.0,   "cacheRead": 0.10},
-    "gpt-6.1-sol":       {"input": 2.0,  "output": 10.0, "cacheWrite": 2.0,   "cacheRead": 0.20},
+    "gpt-6.1-sol":       {"input": 2.0,  "output": 10.0, "cacheWrite": 2.0,   "cacheRead": 0.10},
     "gpt-6-astra":       {"input": 10.0, "output": 50.0, "cacheWrite": 10.0,  "cacheRead": 1.0},
     "gpt-6-luna":        {"input": 0.10, "output": 0.50, "cacheWrite": 0.10,  "cacheRead": 0.01}
   }
