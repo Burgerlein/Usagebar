@@ -12,19 +12,21 @@ struct AccountTile: View {
 
     private var fiveHour: LimitWindow? { state.snapshot?.windows.first { $0.minutes == Aggregator.fiveHourMinutes } }
     private var week: LimitWindow? { state.snapshot?.windows.first { $0.minutes == Aggregator.weekMinutes } }
-    private var windows: [LimitWindow] { state.snapshot?.windows ?? [] }
-    /// Gemini/Antigravity windows are named quota groups, not 5h/week: one labeled ring each.
-    private var perWindow: Bool { state.account.provider == .gemini }
+    /// Antigravity has quota groups ("Gemini 5h", "Gemini Woche", "Claude & GPT 5h", …): one small double ring each.
+    private var perGroup: Bool { state.account.provider == .gemini }
+    private var groups: [QuotaGroup] { QuotaGroup.groups(in: state.snapshot?.windows ?? []) }
     private var stale: Bool { state.snapshot?.stale ?? false }
 
     var body: some View {
         VStack(spacing: 0) {
-            if perWindow {
-                HStack(spacing: 8) {
-                    ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+            if perGroup {
+                HStack(spacing: 10) {
+                    ForEach(groups, id: \.name) { group in
                         VStack(spacing: 2) {
-                            SingleRing(percent: window.effectivePercent(now: now), color: color)
-                            Text(window.name)
+                            DoubleRing(outer: group.fiveHour?.effectivePercent(now: now) ?? 0,
+                                       inner: group.week?.effectivePercent(now: now) ?? 0,
+                                       color: color, size: 58)
+                            Text(group.name)
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -52,10 +54,8 @@ struct AccountTile: View {
                     .padding(.top, 4)
             }
             VStack(spacing: 2) {
-                if perWindow {
-                    ForEach(Array(windows.enumerated()), id: \.offset) { i, window in
-                        windowLine(window.name, window, dotOpacity: i == 0 ? 1 : 0.6)
-                    }
+                if perGroup {
+                    ForEach(groups, id: \.name) { group in groupLine(group) }
                 } else {
                     windowLine("5h", fiveHour, dotOpacity: 1)
                     windowLine("Woche", week, dotOpacity: 0.6)
@@ -81,6 +81,20 @@ struct AccountTile: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(0.1)))
     }
 
+    /// "Gemini 0 % / 98 %" (5h / Woche); the rings show which is which.
+    private func groupLine(_ group: QuotaGroup) -> some View {
+        let five = group.fiveHour.map { Formatting.percent($0.effectivePercent(now: now)) } ?? "–"
+        let week = group.week.map { Formatting.percent($0.effectivePercent(now: now)) } ?? "–"
+        return HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text("\(group.name) \(Text("\(five) / \(week)").fontWeight(.semibold))")
+        }
+        .font(.system(size: 11.5))
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+    }
+
     private func windowLine(_ label: String, _ window: LimitWindow?, dotOpacity: Double) -> some View {
         let percent = window.map { Formatting.percent($0.effectivePercent(now: now)) } ?? "–"
         let reset = Formatting.reset(window?.resetsAt, now: now, calendar: calendar)
@@ -95,24 +109,23 @@ struct AccountTile: View {
     }
 }
 
-/// One small labeled-quota ring with the percent inside (Antigravity windows).
-private struct SingleRing: View {
-    let percent: Double
-    let color: Color
-    private let size: CGFloat = 46
+/// One Antigravity quota group: its 5-hour and weekly window.
+struct QuotaGroup {
+    let name: String
+    var fiveHour: LimitWindow?
+    var week: LimitWindow?
 
-    var body: some View {
-        ZStack {
-            Circle().stroke(color.opacity(0.2), lineWidth: 5)
-            Circle()
-                .trim(from: 0, to: min(max(percent, 0), 100) / 100)
-                .stroke(color, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Text("\(Int(percent.rounded()))")
-                .font(.system(size: 11, weight: .bold))
-                .monospacedDigit()
+    /// Groups in order of first appearance; window names are "<group> 5h" / "<group> Woche".
+    static func groups(in windows: [LimitWindow]) -> [QuotaGroup] {
+        var result: [QuotaGroup] = []
+        for window in windows {
+            let suffix = window.minutes == Aggregator.fiveHourMinutes ? " 5h" : " Woche"
+            let name = window.name.hasSuffix(suffix) ? String(window.name.dropLast(suffix.count)) : window.name
+            let index = result.firstIndex { $0.name == name } ?? {
+                result.append(QuotaGroup(name: name)); return result.count - 1
+            }()
+            if window.minutes == Aggregator.fiveHourMinutes { result[index].fiveHour = window } else { result[index].week = window }
         }
-        .frame(width: size - 5, height: size - 5)
-        .padding(2.5)
+        return result
     }
 }

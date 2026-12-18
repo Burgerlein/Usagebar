@@ -13,7 +13,7 @@ struct DoubleRing: View {
             ring(progress: outer, diameter: size * 0.84, line: line, opacity: 1)
             ring(progress: inner, diameter: size * 0.58, line: line, opacity: 0.75)
             Text("\(Int(outer.rounded())) %")
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: max(9, size * 0.158), weight: .bold))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize()

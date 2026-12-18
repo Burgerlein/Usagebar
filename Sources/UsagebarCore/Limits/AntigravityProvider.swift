@@ -2,126 +2,182 @@ import Foundation
 import Darwin
 
 public enum AntigravityError: Error, Equatable, LocalizedError {
-    case notRunning, http(Int), badResponse
+    case notInstalled, timeout, failed(Int32), badResponse
 
     public var errorDescription: String? {
         switch self {
-        case .notRunning: "Antigravity-CLI nicht aktiv"
-        case .http: "Antigravity nicht erreichbar"
+        case .notInstalled: "agy nicht installiert"
+        case .timeout: "Antigravity antwortet nicht"
+        case .failed: "Antigravity-Abfrage fehlgeschlagen"
         case .badResponse: "Antigravity-Antwort unlesbar"
         }
     }
 }
 
-/// Reads the Gemini/Claude quota groups from the local Antigravity CLI daemon (unofficial, may break
-/// with updates). Talks to 127.0.0.1 only; the CSRF token from the daemon file is never logged or stored.
-public struct AntigravityProvider: LimitProvider {
-    public typealias Send = @Sendable (URLRequest) async throws -> (Data, Int)
+/// Reads the Antigravity quota groups by running `agy -p /usage --output-format json` (no shell, 20 s timeout).
+/// Runs at most every 5 minutes; in between the last result (snapshot or error) is returned. A manual refresh
+/// runs the command again.
+public actor AntigravityProvider: LimitProvider {
+    public typealias Run = @Sendable (_ executable: URL, _ arguments: [String], _ timeout: Duration) async throws -> Data
 
-    public let account = AccountID(provider: .gemini, key: "antigravity")
-    public let name = "Gemini · Antigravity"
+    public nonisolated let account = AccountID(provider: .gemini, key: "antigravity")
+    public nonisolated let name = "Gemini · Antigravity"
 
-    private let daemonDirectory: URL
-    private let send: Send
+    static let minInterval: TimeInterval = 300
+    static let arguments = ["-p", "/usage", "--output-format", "json"]
 
-    public static let defaultDaemonDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".gemini/antigravity-cli/daemon")
+    private let locate: @Sendable () -> URL?
+    private let run: Run
+    private let timeout: Duration
+    private var lastRun: Date?
+    private var lastResult: Result<LimitSnapshot, any Error>?
+    private var inFlight: Task<LimitSnapshot, any Error>?
 
-    public static let urlSessionSend: Send = { request in
-        let (data, response) = try await URLSession.shared.data(for: request)
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    public init(locate: @escaping @Sendable () -> URL? = AntigravityProvider.locateAgy,
+                run: @escaping Run = AntigravityProvider.runProcess,
+                timeout: Duration = .seconds(20)) {
+        self.locate = locate; self.run = run; self.timeout = timeout
     }
 
-    public init(daemonDirectory: URL = AntigravityProvider.defaultDaemonDirectory,
-                send: @escaping Send = AntigravityProvider.urlSessionSend) {
-        self.daemonDirectory = daemonDirectory; self.send = send
-    }
-
-    public func fetch(now: Date) async throws -> LimitSnapshot {
-        let daemon = try discover()
-        var request = URLRequest(url: URL(string:
-            "http://127.0.0.1:\(daemon.port)/exa.language_server_pb.LanguageServerService/GetUserStatus")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 10
-        request.httpBody = Data("{}".utf8)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
-        request.setValue(daemon.token, forHTTPHeaderField: "x-codeium-csrf-token")
-        let data: Data, status: Int
-        do { (data, status) = try await send(request) }
-        catch is URLError { throw AntigravityError.notRunning }
-        guard (200..<300).contains(status) else { throw AntigravityError.http(status) }
-        return LimitSnapshot(account: account, takenAt: now, windows: try Self.parse(data, now: now), stale: false)
-    }
-
-    // MARK: Discovery
-
-    private struct Daemon { let port: Int; let token: String }
-
-    /// Newest `cli_<pid>.json` whose process is alive.
-    private func discover() throws -> Daemon {
-        let fm = FileManager.default
-        let files = (try? fm.contentsOfDirectory(at: daemonDirectory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let candidates = files
-            .filter { $0.lastPathComponent.hasPrefix("cli_") && $0.pathExtension == "json" }
-            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
-            .sorted { $0.1 > $1.1 }
-        for (url, _) in candidates {
-            guard let data = try? Data(contentsOf: url),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let pid = (json["pid"] as? NSNumber)?.int32Value,
-                  let port = (json["httpPort"] as? NSNumber)?.intValue,
-                  let token = json["csrfToken"] as? String, !token.isEmpty,
-                  kill(pid, 0) == 0 else { continue }
-            return Daemon(port: port, token: token)
+    public func fetch(now: Date, manual: Bool) async throws -> LimitSnapshot {
+        if let inFlight { return try await inFlight.value }
+        if !manual, let lastRun, let lastResult, now.timeIntervalSince(lastRun) < Self.minInterval {
+            return try lastResult.get()
         }
-        throw AntigravityError.notRunning
+        guard let executable = locate() else { throw AntigravityError.notInstalled }
+        let (run, timeout, account) = (self.run, self.timeout, self.account)
+        let task = Task {
+            let data = try await run(executable, Self.arguments, timeout)
+            return LimitSnapshot(account: account, takenAt: now, windows: try Self.parse(data), stale: false)
+        }
+        inFlight = task
+        lastRun = now
+        let result: Result<LimitSnapshot, any Error>
+        do { result = .success(try await task.value) } catch { result = .failure(error) }
+        lastResult = result
+        inFlight = nil
+        return try result.get()
+    }
+
+    // MARK: Locating and running agy
+
+    /// `~/.local/bin/agy`, else the first `agy` on `PATH` (plus the Homebrew dirs a GUI app's PATH lacks).
+    public static func locateAgy() -> URL? {
+        let fm = FileManager.default
+        var dirs = [fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path]
+        dirs += (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        dirs += ["/opt/homebrew/bin", "/usr/local/bin"]
+        for dir in dirs where !dir.isEmpty {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("agy")
+            if fm.isExecutableFile(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
+
+    /// Runs `executable` directly (no shell) and returns its stdout. On timeout the process is terminated
+    /// (SIGKILL one second later if still alive) and `.timeout` is thrown.
+    public static func runProcess(_ executable: URL, _ arguments: [String], _ timeout: Duration) async throws -> Data {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        let job = Job(process: process, output: stdout.fileHandleForReading)
+        return try await withCheckedThrowingContinuation { continuation in
+            job.start(continuation: continuation, timeout: timeout)
+        }
+    }
+
+    /// Owns one process run; resumes its continuation exactly once.
+    private final class Job: @unchecked Sendable {
+        private let process: Process
+        private let output: FileHandle
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Data, any Error>?
+
+        init(process: Process, output: FileHandle) { self.process = process; self.output = output }
+
+        func start(continuation: CheckedContinuation<Data, any Error>, timeout: Duration) {
+            lock.withLock { self.continuation = continuation }
+            let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { [self] in
+                guard finish(.failure(AntigravityError.timeout)) else { return }
+                if process.isRunning {
+                    process.terminate()
+                    let pid = process.processIdentifier
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [self] in
+                        if process.isRunning { kill(pid, SIGKILL) }
+                    }
+                }
+            }
+            DispatchQueue.global().async { [self] in
+                do { try process.run() } catch {
+                    _ = finish(.failure(AntigravityError.notInstalled))
+                    return
+                }
+                let data = output.readDataToEndOfFile()
+                process.waitUntilExit()
+                let status = process.terminationStatus
+                _ = finish(status == 0 ? .success(data) : .failure(AntigravityError.failed(status)))
+            }
+        }
+
+        /// False if the run already finished (or timed out).
+        private func finish(_ result: Result<Data, any Error>) -> Bool {
+            let pending = lock.withLock { () -> CheckedContinuation<Data, any Error>? in
+                defer { continuation = nil }
+                return continuation
+            }
+            pending?.resume(with: result)
+            return pending != nil
+        }
     }
 
     // MARK: Parsing
 
-    private struct Response: Decodable {
-        struct Status: Decodable {
-            struct Data: Decodable { let clientModelConfigs: [Model]? }
-            let cascadeModelConfigData: Data?
+    /// `response` lines: `<group>\t<period>\t<remaining %>\t<reset ISO>`; two windows per group (5h, Woche).
+    static func parse(_ data: Data) throws -> [LimitWindow] {
+        let start = data.firstIndex(of: UInt8(ascii: "{")) ?? data.startIndex
+        guard let root = try? JSONSerialization.jsonObject(with: data[start...]) as? [String: Any],
+              let response = root["response"] as? String else { throw AntigravityError.badResponse }
+        var groups: [String] = []
+        var windows: [String: [LimitWindow]] = [:]
+        for line in response.split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            guard fields.count >= 3, !fields[0].isEmpty,
+                  let remaining = Double(fields[2].replacingOccurrences(of: "%", with: "")) else { continue }
+            let period = fields[1].lowercased()
+            let spec: (suffix: String, minutes: Int)
+            if period.contains("five hour") || period.contains("5 hour") || period.contains("5h") {
+                spec = ("5h", 300)
+            } else if period.contains("week") {
+                spec = ("Woche", 10080)
+            } else { continue }
+            let group = shortName(fields[0])
+            if windows[group] == nil { groups.append(group) }
+            let reset = fields.count > 3 ? parseDate(fields[3]) : nil
+            windows[group, default: []].append(LimitWindow(
+                name: "\(group) \(spec.suffix)", minutes: spec.minutes,
+                usedPercent: min(100, max(0, 100 - remaining)), resetsAt: reset))
         }
-        struct Model: Decodable {
-            struct Quota: Decodable { let remainingFraction: Double?; let resetTime: String? }
-            let label: String?
-            let quotaInfo: Quota?
-        }
-        let userStatus: Status?
+        let result = groups.flatMap { windows[$0]!.sorted { $0.minutes < $1.minutes } }
+        guard !result.isEmpty else { throw AntigravityError.badResponse }
+        return result
     }
 
-    /// One window per distinct (family, remainingFraction, resetTime); models sharing a quota collapse.
-    static func parse(_ data: Data, now: Date) throws -> [LimitWindow] {
-        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
-            throw AntigravityError.badResponse
+    static func shortName(_ group: String) -> String {
+        switch group {
+        case "Gemini Models": "Gemini"
+        case "Claude and GPT models": "Claude & GPT"
+        default: group.replacingOccurrences(of: " models", with: "", options: [.caseInsensitive])
         }
-        struct Key: Hashable { let name: String; let fraction: Double; let reset: String }
-        var seen = Set<Key>()
-        var windows: [LimitWindow] = []
-        for model in response.userStatus?.cascadeModelConfigData?.clientModelConfigs ?? [] {
-            // proto3 JSON omits zero values: quotaInfo without remainingFraction means exhausted.
-            guard let quota = model.quotaInfo else { continue }
-            let fraction = quota.remainingFraction ?? 0
-            let label = model.label ?? "Antigravity"
-            let name = label.hasPrefix("Gemini") ? "Gemini" : label.contains("Claude") ? "Claude (Antigravity)" : label
-            guard seen.insert(Key(name: name, fraction: fraction, reset: quota.resetTime ?? "")).inserted else { continue }
-            let reset = quota.resetTime.flatMap(parseDate)
-            // Window length is fixed per known group; only unknown labels fall back to reset distance.
-            let minutes = switch name {
-            case "Gemini": 10080
-            case "Claude (Antigravity)": 300
-            default: (reset.map { $0.timeIntervalSince(now) <= 6 * 3600 } ?? false) ? 300 : 10080
-            }
-            windows.append(LimitWindow(name: name, minutes: minutes,
-                                       usedPercent: min(100, max(0, (1 - fraction) * 100)), resetsAt: reset))
-        }
-        return windows
     }
 
     private static func parseDate(_ s: String) -> Date? {
+        guard !s.isEmpty else { return nil }
         let f = ISO8601DateFormatter()
         if let d = f.date(from: s) { return d }
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

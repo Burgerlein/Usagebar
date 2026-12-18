@@ -22,7 +22,8 @@ public struct AccountState: Sendable {
 public protocol LimitProvider: Sendable {
     var account: AccountID { get }
     var name: String { get }
-    func fetch(now: Date) async throws -> LimitSnapshot
+    /// `manual`: user-triggered refresh; providers that throttle themselves should fetch anyway.
+    func fetch(now: Date, manual: Bool) async throws -> LimitSnapshot
 }
 
 public protocol LogIndexing: Sendable { func run() async throws -> Int }
@@ -58,6 +59,7 @@ public actor Refresher {
     private var keychainDenied: Set<String> = []
     /// A manual refresh asked to retry denied accounts; consumed by the next cycle that starts.
     private var retryDenied = false
+    private var lastExtraStates: [AccountState]?
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
     /// A ZeroSub reading at most this old replaces Usagebar's own Claude usage request.
@@ -124,9 +126,13 @@ public actor Refresher {
         let taken = now()
         let zs = zeroSub()
         let claudeStates = await fetchClaude(taken, retryDenied: retry, zeroSub: zs)
-        let extraStates = await fetchExtra(taken)
-        await push(claudeStates + codexStates(zs) + extraStates, at: taken, isIndexing: true)
+        // Extra providers can be slow (agy takes ~10 s): they run alongside the index and the first push shows
+        // their previous state.
+        await push(claudeStates + codexStates(zs) + pendingExtraStates(), at: taken, isIndexing: true)
+        async let extras = fetchExtra(taken, manual: retry)
         _ = try? await indexer.run()
+        let extraStates = await extras
+        lastExtraStates = extraStates
         // Codex limits come from its logs, so its state is re-read after indexing.
         await push(claudeStates + codexStates(zs) + extraStates, at: now(), isIndexing: false)
     }
@@ -172,10 +178,19 @@ public actor Refresher {
         }
     }
 
-    private func fetchExtra(_ at: Date) async -> [AccountState] {
+    /// Previous cycle's extra states, else the last stored snapshot without a problem.
+    private func pendingExtraStates() -> [AccountState] {
+        if let lastExtraStates { return lastExtraStates }
+        return extraProviders.map { provider in
+            AccountState(account: provider.account, name: provider.name,
+                         snapshot: (try? store.latestSnapshot(account: provider.account)) ?? nil, problem: nil)
+        }
+    }
+
+    private func fetchExtra(_ at: Date, manual: Bool) async -> [AccountState] {
         let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
             for (i, provider) in extraProviders.enumerated() {
-                group.addTask { (i, await Result { try await provider.fetch(now: at) }) }
+                group.addTask { (i, await Result { try await provider.fetch(now: at, manual: manual) }) }
             }
             var out: [Int: Result<LimitSnapshot, any Error>] = [:]
             for await (i, r) in group { out[i] = r }

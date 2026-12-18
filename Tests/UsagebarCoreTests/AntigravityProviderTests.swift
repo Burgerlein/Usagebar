@@ -2,110 +2,116 @@ import Testing
 import Foundation
 @testable import UsagebarCore
 
-@Suite(.serialized)
 struct AntigravityProviderTests {
-    // 2026-12-18T08:41:27Z: Claude reset is 5 h away, Gemini reset ~2 days away.
-    private let now = Date(timeIntervalSince1970: 1_797_583_287)
+    private let now = Date(timeIntervalSince1970: 1_797_583_287)  // 2026-12-18T08:41:27Z
+    private let agy = URL(fileURLWithPath: "/fake/agy")
 
     private func fixture() throws -> Data {
         let url = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/antigravity-status.json")
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/agy-usage.json")
         return try Data(contentsOf: url)
     }
 
-    private func daemonDir(files: [String: String]) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agy-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        for (name, content) in files {
-            try content.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        }
-        return dir
+    private func date(_ s: String) -> Date { ISO8601DateFormatter().date(from: s)! }
+
+    @Test func parsesTwoWindowsPerGroup() throws {
+        let windows = try AntigravityProvider.parse(fixture())
+        #expect(windows == [
+            LimitWindow(name: "Gemini 5h", minutes: 300, usedPercent: 0, resetsAt: date("2026-12-18T17:33:44Z")),
+            LimitWindow(name: "Gemini Woche", minutes: 10080, usedPercent: 98, resetsAt: date("2026-12-20T14:19:34Z")),
+            LimitWindow(name: "Claude & GPT 5h", minutes: 300, usedPercent: 10, resetsAt: date("2026-12-18T12:40:46Z")),
+            LimitWindow(name: "Claude & GPT Woche", minutes: 10080, usedPercent: 55, resetsAt: date("2026-12-22T19:23:43Z")),
+        ])
     }
 
-    private func daemonJSON(pid: Int32, port: Int = 51040) -> String {
-        #"{"pid":\#(pid),"httpPort":\#(port),"httpsPort":1,"lsVersion":"1.6.0","csrfToken":"TEST-TOKEN","subclientType":"cli"}"#
+    @Test func toleratesMissingResetAndUnknownLines() throws {
+        let response = "Usage:\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\nOther Group\tMonthly Thing\t5%\t\n"
+        let data = try JSONSerialization.data(withJSONObject: ["response": response])
+        #expect(try AntigravityProvider.parse(data) == [
+            LimitWindow(name: "Claude & GPT 5h", minutes: 300, usedPercent: 0, resetsAt: nil),
+        ])
     }
 
-    @Test func parsesGroupedWindows() throws {
-        let windows = try AntigravityProvider.parse(fixture(), now: now)
-        #expect(windows.map(\.name) == ["Gemini", "Claude (Antigravity)", "Exhausted Model (High)"])
-        #expect(windows[0].minutes == 10080)
-        #expect(abs(windows[0].usedPercent - 98.346135) < 1e-6)
-        #expect(windows[0].resetsAt == ISO8601DateFormatter().date(from: "2026-12-20T14:19:34Z"))
-        #expect(windows[1].minutes == 300)
-        #expect(windows[1].usedPercent == 0)
-        // Missing remainingFraction (proto3 zero) = exhausted.
-        #expect(windows[2].usedPercent == 100)
+    @Test func unreadableOutputThrows() {
+        #expect(throws: AntigravityError.badResponse) { try AntigravityProvider.parse(Data("oops".utf8)) }
+        let empty = try! JSONSerialization.data(withJSONObject: ["response": "nothing here"])
+        #expect(throws: AntigravityError.badResponse) { try AntigravityProvider.parse(empty) }
     }
 
-    @Test func geminiStaysWeeklyShortlyBeforeReset() throws {
-        let json = #"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[{"label":"Gemini 4 Neon (High)","quotaInfo":{"remainingFraction":0.2,"resetTime":"2026-12-18T10:00:00Z"}}]}}}"#
-        let windows = try AntigravityProvider.parse(Data(json.utf8), now: now) // reset 1 h 19 min away
-        #expect(windows.count == 1)
-        #expect(windows[0].minutes == 10080)
-    }
-
-    @Test func urlErrorMapsToNotRunning() async throws {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let dir = try daemonDir(files: ["cli_\(pid).json": daemonJSON(pid: pid)])
-        let provider = AntigravityProvider(daemonDirectory: dir, send: { _ in throw URLError(.cannotConnectToHost) })
-        await #expect(throws: AntigravityError.notRunning) { try await provider.fetch(now: now) }
-    }
-
-    @Test func notRunningWhenDirEmpty() async throws {
-        let dir = try daemonDir(files: [:])
-        let provider = AntigravityProvider(daemonDirectory: dir, send: { _ in Issue.record("no request expected"); return (Data(), 200) })
-        await #expect(throws: AntigravityError.notRunning) { try await provider.fetch(now: now) }
-        #expect(AntigravityError.notRunning.errorDescription == "Antigravity-CLI nicht aktiv")
-    }
-
-    @Test func notRunningWhenOnlyDeadPids() async throws {
-        let dir = try daemonDir(files: ["cli_999999.json": daemonJSON(pid: 999999)])
-        let provider = AntigravityProvider(daemonDirectory: dir, send: { _ in Issue.record("no request expected"); return (Data(), 200) })
-        await #expect(throws: AntigravityError.notRunning) { try await provider.fetch(now: now) }
-    }
-
-    @Test func requestGoesToLoopbackWithCsrfHeader() async throws {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let dir = try daemonDir(files: ["cli_\(pid).json": daemonJSON(pid: pid, port: 51234)])
-        let body = try fixture()
-        let captured = Captured()
-        let provider = AntigravityProvider(daemonDirectory: dir, send: { request in
-            captured.set(request)
-            return (body, 200)
+    @Test func notInstalledWithoutBinary() async {
+        let provider = AntigravityProvider(locate: { nil }, run: { _, _, _ in
+            Issue.record("must not run"); return Data()
         })
-        let snapshot = try await provider.fetch(now: now)
-        let request = try #require(captured.value)
-        #expect(request.url?.absoluteString ==
-                "http://127.0.0.1:51234/exa.language_server_pb.LanguageServerService/GetUserStatus")
-        #expect(request.httpMethod == "POST")
-        #expect(request.value(forHTTPHeaderField: "x-codeium-csrf-token") == "TEST-TOKEN")
-        #expect(request.value(forHTTPHeaderField: "Connect-Protocol-Version") == "1")
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        #expect(snapshot.account == AccountID(provider: .gemini, key: "antigravity"))
-        #expect(snapshot.windows.count == 3)
-        #expect(!snapshot.stale)
+        await #expect(throws: AntigravityError.notInstalled) { try await provider.fetch(now: now, manual: false) }
+        #expect(AntigravityError.notInstalled.errorDescription == "agy nicht installiert")
     }
 
-    @Test func httpErrorThrows() async throws {
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let dir = try daemonDir(files: ["cli_\(pid).json": daemonJSON(pid: pid)])
-        let provider = AntigravityProvider(daemonDirectory: dir, send: { _ in (Data(), 401) })
-        await #expect(throws: AntigravityError.http(401)) { try await provider.fetch(now: now) }
+    @Test func runsUsageCommandAndCachesForFiveMinutes() async throws {
+        let calls = Calls()
+        let body = try fixture()
+        let agy = self.agy
+        let provider = AntigravityProvider(locate: { agy }, run: { exe, args, timeout in
+            calls.record("\(exe.path) \(args.joined(separator: " ")) \(timeout)")
+            return body
+        })
+        let first = try await provider.fetch(now: now, manual: false)
+        #expect(calls.all == ["/fake/agy -p /usage --output-format json 20.0 seconds"])
+        #expect(first.account == AccountID(provider: .gemini, key: "antigravity"))
+        #expect(first.takenAt == now)
+        #expect(first.windows.count == 4)
+        #expect(!first.stale)
+
+        let cached = try await provider.fetch(now: now.addingTimeInterval(299), manual: false)
+        #expect(cached == first)
+        #expect(calls.all.count == 1)
+        _ = try await provider.fetch(now: now.addingTimeInterval(120), manual: true)   // manual bypasses
+        #expect(calls.all.count == 2)
+        _ = try await provider.fetch(now: now.addingTimeInterval(500), manual: false)  // 5 min after the last run
+        #expect(calls.all.count == 3)
     }
 
-    @Test func smokeAgainstRealDaemon() async throws {
+    @Test func failuresAreCachedToo() async throws {
+        let calls = Calls()
+        let agy = self.agy
+        let provider = AntigravityProvider(locate: { agy }, run: { _, _, _ in
+            calls.record("run"); throw AntigravityError.timeout
+        })
+        await #expect(throws: AntigravityError.timeout) { try await provider.fetch(now: now, manual: false) }
+        await #expect(throws: AntigravityError.timeout) { try await provider.fetch(now: now.addingTimeInterval(60), manual: false) }
+        #expect(calls.all.count == 1)
+    }
+
+    // MARK: Process runner
+
+    @Test func processRunnerReturnsStdout() async throws {
+        let data = try await AntigravityProvider.runProcess(URL(fileURLWithPath: "/bin/echo"), ["hello"], .seconds(5))
+        #expect(String(decoding: data, as: UTF8.self) == "hello\n")
+    }
+
+    @Test func processRunnerKillsOnTimeout() async throws {
+        let start = Date()
+        await #expect(throws: AntigravityError.timeout) {
+            _ = try await AntigravityProvider.runProcess(URL(fileURLWithPath: "/bin/sleep"), ["10"], .milliseconds(300))
+        }
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+
+    @Test func processRunnerReportsFailureExit() async throws {
+        await #expect(throws: AntigravityError.failed(1)) {
+            _ = try await AntigravityProvider.runProcess(URL(fileURLWithPath: "/usr/bin/false"), [], .seconds(5))
+        }
+    }
+
+    @Test func smokeAgainstRealAgy() async throws {
         guard ProcessInfo.processInfo.environment["USAGEBAR_SMOKE"] == "1" else { return }
-        let snapshot: LimitSnapshot
-        do { snapshot = try await AntigravityProvider().fetch(now: Date()) }
-        catch AntigravityError.notRunning { print("antigravity: not running"); return }
+        let snapshot = try await AntigravityProvider().fetch(now: Date(), manual: true)
         for w in snapshot.windows { print("antigravity window:", w.name, w.usedPercent, w.minutes) }
     }
 }
 
-private final class Captured: @unchecked Sendable {
+private final class Calls: @unchecked Sendable {
     private let lock = NSLock()
-    private var request: URLRequest?
-    func set(_ r: URLRequest) { lock.withLock { request = r } }
-    var value: URLRequest? { lock.withLock { request } }
+    private var calls: [String] = []
+    func record(_ s: String) { lock.withLock { calls.append(s) } }
+    var all: [String] { lock.withLock { calls } }
 }

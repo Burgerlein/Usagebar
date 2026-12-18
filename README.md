@@ -23,15 +23,15 @@ Antigravity).
 
 | Anbieter | Dollar-Gegenwert | Limits |
 |---|---|---|
-| Claude Code | Session-Logs `~/.claude/projects` (Token × Preistabelle) – alle Accounts zusammen | pro Account über den Login im Schlüsselbund (`/api/oauth/usage`) |
-| Codex | Session-Logs `~/.codex/sessions` | direkt aus den Logs (`rate_limits`) |
-| Gemini / Antigravity | – | lokaler Antigravity-CLI-Daemon (nur während `agy` läuft) |
+| Claude Code | Session-Logs `~/.claude/projects` (Token × Preistabelle) – alle Accounts zusammen | pro Account aus ZeroSub (`~/.paseo/zerosub/usage.json`, höchstens 10 min alt), sonst über den Login im Schlüsselbund (`/api/oauth/usage`) |
+| Codex | Session-Logs `~/.codex/sessions` (+ `sessions` weiterer ZeroSub-Logins) | aus den Logs (`rate_limits`) oder der neueren ZeroSub-Messung; weitere Codex-Logins aus ZeroSub |
+| Gemini / Antigravity | – | `agy -p /usage --output-format json` (höchstens alle 5 min, 20 s Timeout) |
 
 Claude-Accounts werden automatisch erkannt (`~/.claude` plus Paseo-Startskripte in `~/.claude-config/*.sh`).
 Weil Paseo die Logs der Accounts zusammenlegt, gibt es den Claude-Dollarwert nur als Summe („Claude gesamt“).
 
 **Datenschutz:** Die App liest nur. Sie schreibt nie in den Schlüsselbund, erneuert keine Logins und schickt
-nichts außer der Limit-Abfrage an Anthropic bzw. an den lokalen Antigravity-Prozess. Alles Weitere bleibt in
+nichts außer der Limit-Abfrage an Anthropic (nur ohne frische ZeroSub-Messung) bzw. über die `agy`-CLI. Alles Weitere bleibt in
 `~/Library/Application Support/Usagebar/`.
 
 **Preise:** mitgelieferte Tabelle (`Sources/UsagebarCore/Pricing/prices.json`, Stand 2026‑12‑18), in den

@@ -18,8 +18,10 @@ enum PreviewData {
             let id = AccountID(provider: .gemini, key: "antigravity")
             return AccountState(account: id, name: "Gemini · Antigravity", snapshot: LimitSnapshot(
                 account: id, takenAt: now, windows: [
-                    LimitWindow(name: "Gemini", minutes: 10080, usedPercent: 98, resetsAt: h(53)),
-                    LimitWindow(name: "Claude (Antigravity)", minutes: 300, usedPercent: 0, resetsAt: h(5)),
+                    LimitWindow(name: "Gemini 5h", minutes: 300, usedPercent: 0, resetsAt: h(4.9)),
+                    LimitWindow(name: "Gemini Woche", minutes: 10080, usedPercent: 98, resetsAt: h(53)),
+                    LimitWindow(name: "Claude & GPT 5h", minutes: 300, usedPercent: 10, resetsAt: h(1)),
+                    LimitWindow(name: "Claude & GPT Woche", minutes: 10080, usedPercent: 55, resetsAt: h(103)),
                 ], stale: false), problem: nil)
         }
         let accounts = [

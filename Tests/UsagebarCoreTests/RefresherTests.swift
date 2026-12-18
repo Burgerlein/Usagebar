@@ -55,7 +55,25 @@ private struct FakeProvider: LimitProvider {
     let account: AccountID
     let name: String
     let result: Result<LimitSnapshot, any Error>
-    func fetch(now: Date) async throws -> LimitSnapshot { try result.get() }
+    func fetch(now: Date, manual: Bool) async throws -> LimitSnapshot { try result.get() }
+}
+
+/// Records the `manual` flag of each fetch; takes `delay` to answer.
+private final class SlowProvider: LimitProvider, @unchecked Sendable {
+    let account = AccountID(provider: .gemini, key: "antigravity")
+    let name = "Gemini"
+    let delay: Duration
+    private let lock = NSLock()
+    private var flags: [Bool] = []
+    init(delay: Duration) { self.delay = delay }
+    var manualFlags: [Bool] { lock.withLock { flags } }
+    func fetch(now: Date, manual: Bool) async throws -> LimitSnapshot {
+        lock.withLock { flags.append(manual) }
+        try await Task.sleep(for: delay)
+        return LimitSnapshot(account: account, takenAt: now,
+                             windows: [LimitWindow(name: "Gemini 5h", minutes: 300, usedPercent: 5, resetsAt: nil)],
+                             stale: false)
+    }
 }
 
 private struct Described: LocalizedError { var errorDescription: String? { "kaputt" } }
@@ -282,6 +300,26 @@ struct RefresherTests {
         #expect(states[1].problem == nil)
         #expect(try store.latestSnapshot(account: g) == snap(g, at: 3))
         #expect(states[2].problem == "kaputt")
+    }
+
+    @Test @MainActor func slowExtraProviderDoesNotDelayFirstPush() async throws {
+        let store = try Store(path: ":memory:")
+        let slow = SlowProvider(delay: .milliseconds(300))
+        let r = make(store: store, claude: FakeClaude(results: [:]), accounts: [], extra: [slow])
+        let sink = CapturingSink()
+        await r.start(sink: sink, interval: .seconds(3600))
+        while sink.indexingFlags.count < 2 { await Task.yield() }   // the loop's first cycle is done…
+        try await Task.sleep(for: .milliseconds(100))               // …and no longer in flight (else it is joined)
+        await r.refreshNow(manual: true)
+        await r.stop()
+        #expect(slow.manualFlags == [false, true])
+        // First push of the first cycle: placeholder (no snapshot yet), then the fetched snapshot.
+        #expect(sink.updates[0].map(\.account.provider) == [.codex, .gemini])
+        #expect(sink.updates[0][1].snapshot == nil)
+        #expect(sink.updates[0][1].problem == nil)
+        #expect(sink.updates[1][1].snapshot?.windows.first?.usedPercent == 5)
+        // Later cycles start with the previous result.
+        #expect(sink.updates[2][1].snapshot?.windows.first?.usedPercent == 5)
     }
 
     @Test func indexerFailureDoesNotAbortCycle() async throws {
