@@ -19,6 +19,13 @@ private let testJSON = """
         #expect(abs(c - (3 + 30 + 3.75 + 3.0)) < 1e-9)
     }
 
+    @Test func oneHourCacheWritesCostTwiceInput() throws {
+        let t = try PriceTable(json: testJSON)
+        let c = try #require(t.cost(TokenUsage(input: 0, output: 0, cacheWrite: 1_000_000, cacheRead: 0,
+                                               cacheWrite1h: 1_000_000), model: "m-1"))
+        #expect(abs(c - (3.75 + 6.0)) < 1e-9)
+    }
+
     @Test func familyPrefixMatch() throws {
         let t = try PriceTable(json: testJSON)
         #expect(t.price(for: "m-1-20261201") != nil)

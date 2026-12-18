@@ -150,7 +150,7 @@ public struct Aggregator: Sendable {
             money.usd += cost
         } else {
             let t = e.tokens
-            money.unpricedTokens += t.input + t.output + t.cacheWrite + t.cacheRead
+            money.unpricedTokens += t.input + t.output + t.cacheWrite + t.cacheRead + t.cacheWrite1h
         }
     }
 

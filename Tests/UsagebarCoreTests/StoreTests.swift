@@ -17,6 +17,14 @@ struct StoreTests {
         #expect(all[0] == event("a", at: 100))
     }
 
+    @Test func oneHourCacheWritesRoundTrip() throws {
+        let store = try Store(path: ":memory:")
+        let e = UsageEvent(id: "x", provider: .claude, model: "m", timestamp: Date(timeIntervalSince1970: 5),
+                           tokens: TokenUsage(input: 1, output: 2, cacheWrite: 3, cacheRead: 4, cacheWrite1h: 5))
+        try store.insert([e])
+        #expect(try store.events(from: .distantPast, to: .distantFuture) == [e])
+    }
+
     @Test func eventsFilteredByTimeHalfOpen() throws {
         let store = try Store(path: ":memory:")
         try store.insert([event("c", at: 300), event("a", at: 100), event("b", at: 200)])

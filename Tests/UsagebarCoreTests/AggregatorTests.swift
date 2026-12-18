@@ -67,6 +67,13 @@ struct AggregatorTests {
         #expect(t.today.unpricedTokens == 7)
     }
 
+    @Test func unpricedTokensIncludeOneHourCacheWrites() throws {
+        let e = UsageEvent(id: "a", provider: .claude, model: "zzz", timestamp: date(2026, 12, 18, 9),
+                           tokens: TokenUsage(input: 1, output: 2, cacheWrite: 3, cacheRead: 4, cacheWrite1h: 5))
+        let t = try make([e]).totals(now: date(2026, 12, 18, 12))
+        #expect(t.today.unpricedTokens == 15)
+    }
+
     @Test func fiveHourHitsCountOncePerReset() throws {
         let r1 = date(2026, 12, 18, 14), r2 = date(2026, 12, 18, 20)
         let agg = try make(snapshots: [

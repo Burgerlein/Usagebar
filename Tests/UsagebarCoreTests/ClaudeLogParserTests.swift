@@ -40,4 +40,17 @@ struct ClaudeLogParserTests {
         let event = ClaudeLogParser.parse(line: Data(line.utf8))
         #expect(event?.tokens == TokenUsage(input: 0, output: 5, cacheWrite: 0, cacheRead: 0))
     }
+
+    @Test func splitsOneHourCacheWritesFromFiveMinuteWrites() throws {
+        let line = #"{"type":"assistant","requestId":"r","timestamp":"2026-12-18T08:43:45.123Z","message":{"id":"m","model":"claude-x","usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":400,"cache_read_input_tokens":3,"cache_creation":{"ephemeral_5m_input_tokens":100,"ephemeral_1h_input_tokens":300}}}}"#
+        let event = try #require(ClaudeLogParser.parse(line: Data(line.utf8)))
+        #expect(event.tokens == TokenUsage(input: 1, output: 2, cacheWrite: 100, cacheRead: 3, cacheWrite1h: 300))
+    }
+
+    @Test func fiveMinuteCacheWritesNeverNegative() throws {
+        let line = #"{"type":"assistant","requestId":"r","timestamp":"2026-12-18T08:43:45.123Z","message":{"id":"m","model":"claude-x","usage":{"cache_creation_input_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":30}}}}"#
+        let event = try #require(ClaudeLogParser.parse(line: Data(line.utf8)))
+        #expect(event.tokens.cacheWrite == 0)
+        #expect(event.tokens.cacheWrite1h == 30)
+    }
 }

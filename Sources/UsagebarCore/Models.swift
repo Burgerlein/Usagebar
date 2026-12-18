@@ -9,14 +9,17 @@ public struct AccountID: Hashable, Codable, Sendable {
     public init(provider: Provider, key: String) { self.provider = provider; self.key = key }
 }
 
-/// `input` = NOT cached input.
+/// `input` = NOT cached input. `cacheWrite` = 5-minute cache writes, `cacheWrite1h` = 1-hour cache writes
+/// (Claude only; billed at 2× input instead of 1.25×).
 public struct TokenUsage: Equatable, Codable, Sendable {
     public var input: Int
     public var output: Int
     public var cacheWrite: Int
     public var cacheRead: Int
-    public init(input: Int, output: Int, cacheWrite: Int, cacheRead: Int) {
+    public var cacheWrite1h: Int
+    public init(input: Int, output: Int, cacheWrite: Int, cacheRead: Int, cacheWrite1h: Int = 0) {
         self.input = input; self.output = output; self.cacheWrite = cacheWrite; self.cacheRead = cacheRead
+        self.cacheWrite1h = cacheWrite1h
     }
 }
 

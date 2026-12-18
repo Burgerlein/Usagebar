@@ -32,6 +32,7 @@ public final class Store: Sendable {
                 t.column("output", .integer).notNull()
                 t.column("cache_write", .integer).notNull()
                 t.column("cache_read", .integer).notNull()
+                t.column("cache_write_1h", .integer).notNull().defaults(to: 0)
             }
             try db.create(index: "usage_event_ts", on: "usage_event", columns: ["ts"])
             try db.create(table: "limit_snapshot") { t in
@@ -62,10 +63,12 @@ public final class Store: Sendable {
             var inserted = 0
             for e in events {
                 try db.execute(sql: """
-                    INSERT OR IGNORE INTO usage_event (id, provider, model, ts, input, output, cache_write, cache_read)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR IGNORE INTO usage_event
+                        (id, provider, model, ts, input, output, cache_write, cache_read, cache_write_1h)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [e.id, e.provider.rawValue, e.model, e.timestamp.timeIntervalSince1970,
-                                     e.tokens.input, e.tokens.output, e.tokens.cacheWrite, e.tokens.cacheRead])
+                                     e.tokens.input, e.tokens.output, e.tokens.cacheWrite, e.tokens.cacheRead,
+                                     e.tokens.cacheWrite1h])
                 inserted += db.changesCount
             }
             return inserted
@@ -83,7 +86,8 @@ public final class Store: Sendable {
                     id: row["id"], provider: provider, model: row["model"],
                     timestamp: Date(timeIntervalSince1970: row["ts"]),
                     tokens: TokenUsage(input: row["input"], output: row["output"],
-                                       cacheWrite: row["cache_write"], cacheRead: row["cache_read"]))
+                                       cacheWrite: row["cache_write"], cacheRead: row["cache_read"],
+                                       cacheWrite1h: row["cache_write_1h"]))
             }
         }
     }

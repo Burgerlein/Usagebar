@@ -6,10 +6,14 @@ public enum ClaudeLogParser {
     private struct Line: Decodable {
         struct Message: Decodable {
             struct Usage: Decodable {
+                struct CacheCreation: Decodable {
+                    let ephemeral_1h_input_tokens: Int?
+                }
                 let input_tokens: Int?
                 let output_tokens: Int?
                 let cache_creation_input_tokens: Int?
                 let cache_read_input_tokens: Int?
+                let cache_creation: CacheCreation?
             }
             let id: String?
             let model: String?
@@ -34,6 +38,9 @@ public enum ClaudeLogParser {
               let timestamp = decoded.timestamp,
               let date = parseDate(timestamp)
         else { return nil }
+        // `cache_creation_input_tokens` is the sum of 5-minute and 1-hour writes; they are priced differently.
+        let cacheWrite1h = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
+        let cacheWrite5m = max(0, (usage.cache_creation_input_tokens ?? 0) - cacheWrite1h)
         return UsageEvent(
             id: "\(messageID):\(requestID)",
             provider: .claude,
@@ -42,8 +49,9 @@ public enum ClaudeLogParser {
             tokens: TokenUsage(
                 input: usage.input_tokens ?? 0,
                 output: usage.output_tokens ?? 0,
-                cacheWrite: usage.cache_creation_input_tokens ?? 0,
-                cacheRead: usage.cache_read_input_tokens ?? 0
+                cacheWrite: cacheWrite5m,
+                cacheRead: usage.cache_read_input_tokens ?? 0,
+                cacheWrite1h: cacheWrite1h
             )
         )
     }

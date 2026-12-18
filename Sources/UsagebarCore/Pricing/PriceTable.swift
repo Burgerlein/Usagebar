@@ -1,6 +1,7 @@
 import Foundation
 
-/// USD per 1M tokens. `input` is non-cached input.
+/// USD per 1M tokens. `input` is non-cached input, `cacheWrite` the 5-minute cache write price.
+/// 1-hour cache writes are billed at 2× `input` (see `PriceTable.cost`).
 public struct ModelPrice: Codable, Sendable {
     public let input: Double
     public let output: Double
@@ -43,11 +44,12 @@ public struct PriceTable: Sendable {
         return best?.price
     }
 
-    /// nil = unpriced.
+    /// nil = unpriced. 1-hour cache writes cost 2× input (only Claude reports them).
     public func cost(_ t: TokenUsage, model: String) -> Double? {
         guard let p = price(for: model) else { return nil }
         let m = 1_000_000.0
         return (Double(t.input) * p.input + Double(t.output) * p.output
-            + Double(t.cacheWrite) * p.cacheWrite + Double(t.cacheRead) * p.cacheRead) / m
+            + Double(t.cacheWrite) * p.cacheWrite + Double(t.cacheRead) * p.cacheRead
+            + Double(t.cacheWrite1h) * p.input * 2) / m
     }
 }
