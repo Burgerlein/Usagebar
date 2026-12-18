@@ -19,7 +19,7 @@ mehreren Terminals abfragen.
 - Menüleisten-App für macOS, Text in der Leiste: **Dollar-Gegenwert heute über alle Accounts** (`$47,20`).
 - Popup mit Glas-Hintergrund: Kopfzeile `$… heute` + Pille `$… diese Woche` + Refresh-Button.
 - Pro Account eine Kachel: **Doppelring in Markenfarbe** (außen 5‑h‑Session, innen Woche, % in der Mitte),
-  Name, Dollar-Gegenwert heute, beide Prozentwerte mit Reset-Zeitpunkt. Drei Kacheln pro Reihe, keine Zeilenumbrüche.
+  Name, Dollar-Gegenwert heute (nicht bei Claude, siehe „Entschieden“), beide Prozentwerte mit Reset-Zeitpunkt. Drei Kacheln pro Reihe, keine Zeilenumbrüche.
 - Farben: Claude Orange-Töne (`#D97757` und Abstufungen je Account), Codex Grün `#10A37F`, Gemini Blau `#4C8DF6`.
 - Aktualisierung alle 5 Minuten automatisch, sofort per Refresh-Button.
 - Menü im Popup: **Verlauf & Statistik ›**, **Einstellungen… ⌘,**, **Beenden ⌘Q**, darunter „zuletzt aktualisiert / nächstes Update“.
@@ -114,11 +114,11 @@ Wahl: **A** – Der Nutzer hat das Wie freigegeben; nur A liefert Glas + Ringe n
 - Tages-/Wochengrenzen in lokaler Zeitzone; Woche ab Montag.
 - Autostart beim Login über `SMAppService`.
 
-## Offene Entscheidung (Nutzer)
+## Entschieden (Nutzer, 2026-12-18)
 
-**Dollar pro Claude-Account:** Wegen der Paseo-Symlinks sind die Claude-Logs beider Accounts nicht trennbar.
-Vorschlag: In den Claude-Kacheln entfällt der Dollar-Wert; stattdessen erscheint er einmal als „Claude gesamt“.
-Die Ringe bleiben pro Account.
+**Dollar: Claude als eins, Limits pro Account.** Wegen der Paseo-Symlinks sind die Claude-Logs beider Accounts nicht
+trennbar. Die Claude-Kacheln zeigen keinen Dollar-Wert; der Claude-Gegenwert erscheint einmal als „Claude gesamt“.
+Ringe und Reset-Zeiten bleiben pro Account. Keine Account-Zuordnung von Claude-Token-Ereignissen im Datenmodell.
 
 ## Entscheidungen aus dem Builder-Check (Claudes Entscheidungen, vom Nutzer prüfbar)
 
