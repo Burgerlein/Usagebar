@@ -67,7 +67,7 @@ struct FormattingTests {
         let now = date(2026, 12, 18, 12)
         #expect(Formatting.weeklyReset(now.addingTimeInterval(1), now: now, calendar: Self.cal) == "in 1 Min.")
         #expect(Formatting.weeklyReset(now.addingTimeInterval(59 * 60), now: now, calendar: Self.cal) == "in 59 Min.")
-        #expect(Formatting.weeklyReset(now.addingTimeInterval(59 * 60 + 10), now: now, calendar: Self.cal) == "in 60 Min.")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(59 * 60 + 10), now: now, calendar: Self.cal) == "in 1 Std.")
     }
 
     @Test func weeklyResetUnderADayShowsHours() {

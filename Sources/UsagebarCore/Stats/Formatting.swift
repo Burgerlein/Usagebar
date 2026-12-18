@@ -35,7 +35,8 @@ public enum Formatting {
         guard let resetsAt else { return "–" }
         let seconds = resetsAt.timeIntervalSince(now)
         if seconds <= 0 { return "jetzt" }
-        if seconds < 3600 { return "in \(max(1, Int((seconds / 60).rounded(.up)))) Min." }
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        if minutes < 60 { return "in \(minutes) Min." }
         if seconds < 86_400 { return "in \(max(1, Int((seconds / 3600).rounded()))) Std." }
         let c = calendar.dateComponents([.day, .month], from: resetsAt)
         return String(format: "%02d.%02d. ", c.day!, c.month!) + clock(resetsAt, calendar: calendar)
