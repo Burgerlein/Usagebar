@@ -11,6 +11,9 @@ struct StatsView: View {
     @State private var summary: StatsSummary?
     @State private var loaded = false
     @State private var loading = false
+    /// Legend pills: highlighted providers (bars) and accounts (lines); kept across range switches.
+    @State private var barHighlight = HighlightState<Provider>()
+    @State private var lineHighlight = HighlightState<AccountID>()
 
     private struct LoadKey: Equatable { let range: StatsRange; let update: Date? }
 
@@ -21,15 +24,14 @@ struct StatsView: View {
                 tiles(summary).padding(.bottom, 14)
                 ChartCard(title: range == .all ? "Gegenwert pro Monat" : "Gegenwert pro Tag",
                           subtitle: barsSubtitle(summary)) {
-                    BarsChart(bars: summary.bars, monthly: range == .all, calendar: model.calendar)
+                    BarsChart(bars: summary.bars, axis: axis(summary), highlight: $barHighlight)
                 }
                 .padding(.bottom, 10)
                 ChartCard(title: "Wochenlimit – Auslastung",
                           subtitle: range == .all
                               ? "Spitzenwert pro Woche · aufgezeichnet seit Installation"
                               : "pro Account, Stand am Tagesende · Linie oben = 100 %") {
-                    LinesChart(series: lineSeries(summary), domain: lineDomain(summary),
-                               monthly: range == .all, calendar: model.calendar)
+                    LinesChart(series: lineSeries(summary), axis: axis(summary), highlight: $lineHighlight)
                 }
             } else if loaded {
                 Text("Keine Daten")
@@ -87,6 +89,10 @@ struct StatsView: View {
         }
     }
 
+    private func axis(_ s: StatsSummary) -> TimeAxis {
+        TimeAxis(buckets: s.bars.map(\.bucketStart), monthly: range == .all, calendar: model.calendar)
+    }
+
     private func barsSubtitle(_ s: StatsSummary) -> String? {
         guard range == .all, let last = s.bars.last else { return nil }
         return "\(Formatting.monthName(last.bucketStart, calendar: model.calendar)) läuft noch · "
@@ -95,34 +101,22 @@ struct StatsView: View {
 
     // MARK: Lines
 
-    /// One series per account with data: Claude, Gemini, Codex, each in the popover's account order.
+    /// One series per account kept by the popover's grouping (duplicate logins drop out) that has limit values:
+    /// Claude, Gemini, Codex (the bars' order), each in the popover's account order.
     private func lineSeries(_ s: StatsSummary) -> [LineSeries] {
         let order = model.accounts.map(\.account)
-        let providerRank: [Provider] = [.claude, .gemini, .codex] // same order as the bars
-        let ids = s.weeklyLines.keys.sorted { a, b in
-            let pa = providerRank.firstIndex(of: a.provider)!, pb = providerRank.firstIndex(of: b.provider)!
-            let ia = order.firstIndex(of: a) ?? .max, ib = order.firstIndex(of: b) ?? .max
-            return pa != pb ? pa < pb : ia != ib ? ia < ib : a.key < b.key
-        }
-        var seenProviders = Set<Provider>()
-        return ids.map { id in
-            let claudeIndex = order.firstIndex(of: id)
+        let providerRank: [Provider] = [.claude, .gemini, .codex]
+        let kept = TileGrouping.group(model.accounts, now: Date()).flatMap(\.members)
+            .sorted { providerRank.firstIndex(of: $0.account.provider)! < providerRank.firstIndex(of: $1.account.provider)! }
+        return kept.compactMap { state in
+            guard let points = s.weeklyLines[state.account], !points.isEmpty else { return nil }
+            let claudeIndex = order.firstIndex(of: state.account)
                 .map { i in order[..<i].filter { $0.provider == .claude }.count } ?? 0
-            let name = model.accounts.first { $0.account == id }?.name ?? id.provider.rawValue.capitalized
-            // Default lines: the first account of each provider (first Claude account, Gemini, Codex).
-            let isDefault = seenProviders.insert(id.provider).inserted
-            return LineSeries(id: id, name: name,
-                              color: Color(hex: Formatting.tileColorHex(provider: id.provider,
+            return LineSeries(id: state.account, name: state.name,
+                              color: Color(hex: Formatting.tileColorHex(provider: state.account.provider,
                                                                         claudeIndex: claudeIndex)),
-                              points: s.weeklyLines[id] ?? [], isDefault: isDefault)
+                              points: points)
         }
-    }
-
-    /// Daily ranges share the bar chart's days; `.all` spans the recorded weeks.
-    private func lineDomain(_ s: StatsSummary) -> ClosedRange<Date>? {
-        guard range != .all, let first = s.bars.first?.bucketStart, let last = s.bars.last?.bucketStart,
-              first < last else { return nil }
-        return first...last
     }
 }
 
@@ -200,34 +194,174 @@ private func hoveredDate(_ location: CGPoint, proxy: ChartProxy, geometry: Geome
     return proxy.value(atX: location.x - frame.origin.x)
 }
 
+// MARK: - Shared time axis
+
+/// The x scale both charts share, so a day (month) sits at the same x in both: the domain spans the bar
+/// buckets, both reserve the same trailing space (end labels of the lines) and equally wide y labels.
+struct TimeAxis {
+    let buckets: [Date]
+    let monthly: Bool
+    let calendar: Calendar
+
+    static let trailing: CGFloat = 40
+    static let yLabelWidth: CGFloat = 34
+
+    var unit: Calendar.Component { monthly ? .month : .day }
+    /// Line points: day ends for daily ranges, week peaks for `.all`.
+    var pointUnit: Calendar.Component { monthly ? .weekOfYear : .day }
+
+    var domain: ClosedRange<Date> {
+        let start = buckets.first ?? calendar.startOfDay(for: Date())
+        return start...end(of: buckets.last ?? start, unit: unit)
+    }
+
+    func end(of start: Date, unit: Calendar.Component) -> Date {
+        calendar.date(byAdding: unit, value: 1, to: start) ?? start
+    }
+
+    /// Middle of a line point's bucket: under the center of the day's bar.
+    func center(_ point: Date) -> Date {
+        point.addingTimeInterval(end(of: point, unit: pointUnit).timeIntervalSince(point) / 2)
+    }
+
+    var scaleRange: PlotDimensionScaleRange { .plotDimension(startPadding: 0, endPadding: Self.trailing) }
+
+    /// Labels centered under their buckets; the extra end date gives the last label its right neighbor.
+    var xAxis: some AxisContent {
+        AxisMarks(values: buckets + [domain.upperBound]) { value in
+            if let date = value.as(Date.self), showsLabel(date) {
+                AxisValueLabel(centered: true, collisionResolution: .disabled) {
+                    Text(monthly ? Formatting.monthShort(date, calendar: calendar)
+                                 : "\(calendar.component(.day, from: date))")
+                }
+            }
+        }
+    }
+
+    /// Thin out day labels so 30 days stay readable.
+    private func showsLabel(_ date: Date) -> Bool {
+        guard let index = buckets.firstIndex(of: date) else { return false }
+        let step = max(1, Int((Double(buckets.count) / 15).rounded(.up)))
+        return (buckets.count - 1 - index) % step == 0
+    }
+}
+
+/// A y axis label of fixed width, so both plot areas start at the same x.
+private func yLabel(_ text: String) -> some View {
+    Text(text).frame(width: TimeAxis.yLabelWidth, alignment: .trailing)
+}
+
+// MARK: - Legend pills
+
+/// Pills that highlight their series: highlighted ones filled in the series color, the others outlined.
+private struct PillLegend<Key: Hashable & Sendable>: View {
+    let items: [(key: Key, name: String, color: Color)]
+    @Binding var highlight: HighlightState<Key>
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            ForEach(items, id: \.key) { item in
+                let on = highlight.isHighlighted(item.key)
+                Button { highlight.toggle(item.key) } label: {
+                    HStack(spacing: 5) {
+                        dot(item.color)
+                        Text(item.name)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(on ? item.color.opacity(0.3) : .clear))
+                    .overlay(Capsule().strokeBorder(on ? item.color : .white.opacity(0.22)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .opacity(highlight.isDimmed(item.key) ? 0.6 : 1)
+                .help(on ? "Hervorhebung aufheben" : "Hervorheben")
+            }
+        }
+        .font(.system(size: 11.5))
+        .lineLimit(1)
+        .padding(.bottom, 6)
+    }
+}
+
+/// Left-to-right rows that wrap.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let rows = rows(width: proposal.width ?? .infinity, subviews: subviews)
+        let width = rows.map { $0.width }.max() ?? 0
+        let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(width: bounds.width, subviews: subviews) {
+            var x = bounds.minX
+            for index in row.indices {
+                let size = subviews[index].sizeThatFits(.unspecified)
+                subviews[index].place(at: CGPoint(x: x, y: y + (row.height - size.height) / 2),
+                                      proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+
+    private func rows(width: CGFloat, subviews: Subviews) -> [(indices: [Int], width: CGFloat, height: CGFloat)] {
+        var rows: [(indices: [Int], width: CGFloat, height: CGFloat)] = []
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if let last = rows.last, last.width + spacing + size.width <= width {
+                rows[rows.count - 1].indices.append(index)
+                rows[rows.count - 1].width += spacing + size.width
+                rows[rows.count - 1].height = max(last.height, size.height)
+            } else {
+                rows.append(([index], size.width, size.height))
+            }
+        }
+        return rows
+    }
+}
+
 // MARK: - Bars
 
 private struct BarsChart: View {
     let bars: [(bucketStart: Date, byProvider: [Provider: Double])]
-    let monthly: Bool
-    let calendar: Calendar
+    let axis: TimeAxis
+    @Binding var highlight: HighlightState<Provider>
 
     @State private var selected: Date?
 
     static let providers: [(provider: Provider, name: String, hex: String)] = [
         (.claude, "Claude", "#D97757"), (.gemini, "Gemini", "#4C8DF6"), (.codex, "Codex", "#10A37F"),
     ]
-    private var unit: Calendar.Component { monthly ? .month : .day }
+    private var calendar: Calendar { axis.calendar }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            PillLegend(items: Self.providers.map { (key: $0.provider, name: $0.name, color: Color(hex: $0.hex)) },
+                       highlight: $highlight)
+            chart
+        }
+    }
+
+    private var chart: some View {
         Chart {
             ForEach(bars, id: \.bucketStart) { bar in
                 ForEach(Self.providers, id: \.provider) { p in
                     if let value = bar.byProvider[p.provider], value > 0 {
-                        BarMark(x: .value("Zeitraum", bar.bucketStart, unit: unit),
+                        BarMark(x: .value("Zeitraum", bar.bucketStart, unit: axis.unit),
                                 y: .value("Gegenwert", value))
                             .foregroundStyle(by: .value("Anbieter", p.name))
-                            .opacity(selected == nil || selected == bar.bucketStart ? 1 : 0.55)
+                            .opacity((highlight.isDimmed(p.provider) ? 0.2 : 1)
+                                     * (selected == nil || selected == bar.bucketStart ? 1 : 0.55))
                     }
                 }
             }
             if let selected, let bar = bars.first(where: { $0.bucketStart == selected }) {
-                RuleMark(x: .value("Zeitraum", selected, unit: unit))
+                RuleMark(x: .value("Zeitraum", selected, unit: axis.unit))
                     .foregroundStyle(.clear)
                     .annotation(position: .top, spacing: 0,
                                 overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
@@ -237,26 +371,17 @@ private struct BarsChart: View {
         }
         .chartForegroundStyleScale(domain: Self.providers.map(\.name),
                                    range: Self.providers.map { Color(hex: $0.hex) })
-        .chartLegend(position: .top, alignment: .leading, spacing: 6)
+        .chartLegend(.hidden)
+        .chartXScale(domain: axis.domain, range: axis.scaleRange)
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine().foregroundStyle(.white.opacity(0.08))
                 AxisValueLabel {
-                    if let v = value.as(Double.self) { Text("$\(Int(v))") }
+                    if let v = value.as(Double.self) { yLabel("$\(Int(v))") }
                 }
             }
         }
-        .chartXAxis {
-            // The extra end date lets the last label center under its bar.
-            AxisMarks(values: bars.map(\.bucketStart) + bucketEnd) { value in
-                if let date = value.as(Date.self), showsLabel(date) {
-                    AxisValueLabel(centered: true, collisionResolution: .disabled) {
-                        Text(monthly ? Formatting.monthShort(date, calendar: calendar)
-                                     : "\(calendar.component(.day, from: date))")
-                    }
-                }
-            }
-        }
+        .chartXAxis { axis.xAxis }
         .chartOverlay { proxy in
             GeometryReader { geometry in
                 Rectangle().fill(.clear).contentShape(.rect)
@@ -265,7 +390,8 @@ private struct BarsChart: View {
                         case .active(let location):
                             // A bar spans [bucketStart, next bucketStart).
                             selected = hoveredDate(location, proxy: proxy, geometry: geometry).flatMap {
-                                StatsBuckets.bucket(containing: $0, starts: bars.map(\.bucketStart))
+                                guard $0 < axis.domain.upperBound else { return nil }
+                                return StatsBuckets.bucket(containing: $0, starts: bars.map(\.bucketStart))
                             }
                         case .ended:
                             selected = nil
@@ -276,21 +402,10 @@ private struct BarsChart: View {
         .frame(height: 150)
     }
 
-    private var bucketEnd: [Date] {
-        bars.last.flatMap { calendar.date(byAdding: unit, value: 1, to: $0.bucketStart) }.map { [$0] } ?? []
-    }
-
-    /// Thin out day labels so 30 days stay readable.
-    private func showsLabel(_ date: Date) -> Bool {
-        guard let index = bars.firstIndex(where: { $0.bucketStart == date }) else { return false }
-        let step = max(1, Int((Double(bars.count) / 15).rounded(.up)))
-        return (bars.count - 1 - index) % step == 0
-    }
-
     private func tooltip(_ bar: (bucketStart: Date, byProvider: [Provider: Double])) -> some View {
         let total = bar.byProvider.values.reduce(0, +)
-        let title = monthly ? Formatting.monthTitle(bar.bucketStart, calendar: calendar)
-                            : Formatting.dayTitle(bar.bucketStart, calendar: calendar)
+        let title = axis.monthly ? Formatting.monthTitle(bar.bucketStart, calendar: calendar)
+                                 : Formatting.dayTitle(bar.bucketStart, calendar: calendar)
         return Tooltip {
             Text("\(title) · \(Formatting.money(total))").fontWeight(.bold)
             ForEach(Self.providers, id: \.provider) { p in
@@ -310,94 +425,64 @@ struct LineSeries: Identifiable {
     let name: String
     let color: Color
     let points: [(date: Date, percent: Double)]
-    /// First Claude account, Gemini, Codex; the rest appear via "+ n weitere".
-    let isDefault: Bool
 }
 
 private struct LinesChart: View {
     let series: [LineSeries]
-    let domain: ClosedRange<Date>?
-    let monthly: Bool
-    let calendar: Calendar
+    let axis: TimeAxis
+    @Binding var highlight: HighlightState<AccountID>
 
-    @State private var extras: Set<AccountID> = []
     @State private var selected: Date?
 
-    private var visible: [LineSeries] { series.filter { $0.isDefault || extras.contains($0.id) } }
-    /// Series behind the "+ n weitere" menu (shown only when toggled on).
-    private var optional: [LineSeries] { series.filter { !$0.isDefault } }
-    private var hiddenCount: Int { optional.filter { !extras.contains($0.id) }.count }
-    private var dates: [Date] { Array(Set(visible.flatMap { $0.points.map(\.date) })).sorted() }
-    private var maxPercent: Double { max(100, visible.flatMap { $0.points.map(\.percent) }.max() ?? 0) }
+    private var calendar: Calendar { axis.calendar }
+    private var dates: [Date] { Array(Set(series.flatMap { $0.points.map(\.date) })).sorted() }
+    private var maxPercent: Double { max(100, series.flatMap { $0.points.map(\.percent) }.max() ?? 0) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            legend
+        VStack(alignment: .leading, spacing: 0) {
             if series.isEmpty {
                 Text("Noch keine Limit-Werte aufgezeichnet")
                     .font(.system(size: 11)).opacity(0.6)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
+                PillLegend(items: series.map { (key: $0.id, name: $0.name, color: $0.color) },
+                           highlight: $highlight)
                 chart
+                if series.contains(where: { $0.points.count < 2 }) {
+                    Text("Limit-Verlauf wird seit Installation aufgezeichnet – Linien wachsen mit der Zeit.")
+                        .font(.system(size: 10.5))
+                        .opacity(0.55)
+                        .padding(.top, 6)
+                }
             }
         }
     }
 
-    private var legend: some View {
-        HStack(spacing: 14) {
-            ForEach(visible) { s in
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 1).fill(s.color).frame(width: 9, height: 3)
-                    Text(s.name)
-                }
-            }
-            if !optional.isEmpty {
-                Menu {
-                    ForEach(optional) { s in
-                        Toggle(s.name, isOn: Binding(
-                            get: { extras.contains(s.id) },
-                            set: { on in if on { extras.insert(s.id) } else { extras.remove(s.id) } }))
-                    }
-                } label: {
-                    Text(hiddenCount > 0 ? "+ \(hiddenCount) weitere" : "alle angezeigt")
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .opacity(0.6)
-            }
-        }
-        .font(.system(size: 11.5))
-        .lineLimit(1)
-        .opacity(0.85)
-    }
+    private func seriesKey(_ s: LineSeries) -> String { "\(s.id.provider.rawValue):\(s.id.key)" }
 
     private var chart: some View {
         Chart {
-            RuleMark(y: .value("Limit", 100))
+            // Only over the plotted days, so the end labels to its right never cross it.
+            RuleMark(xStart: .value("Tag", axis.domain.lowerBound), xEnd: .value("Tag", axis.domain.upperBound),
+                     y: .value("Limit", 100))
                 .foregroundStyle(.white.opacity(0.35))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            ForEach(visible) { s in
+            ForEach(series) { s in
+                let dimmed = highlight.isDimmed(s.id), strong = highlight.isHighlighted(s.id)
                 ForEach(s.points, id: \.date) { p in
-                    LineMark(x: .value("Datum", p.date), y: .value("Auslastung", p.percent),
-                             series: .value("Account", s.name))
+                    LineMark(x: .value("Tag", axis.center(p.date)), y: .value("Auslastung", p.percent),
+                             series: .value("Account", seriesKey(s)))
                         .foregroundStyle(s.color)
-                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                }
-                if let last = s.points.last {
-                    PointMark(x: .value("Datum", last.date), y: .value("Auslastung", last.percent))
-                        .symbolSize(0)
-                        .annotation(position: .trailing, alignment: .leading, spacing: 4) {
-                            Text("\(s.name) \(Int(last.percent.rounded()))%")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(s.color)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
+                        .lineStyle(StrokeStyle(lineWidth: strong ? 3 : 2, lineCap: .round, lineJoin: .round))
+                        .opacity(dimmed ? 0.2 : 1)
+                    PointMark(x: .value("Tag", axis.center(p.date)), y: .value("Auslastung", p.percent))
+                        .foregroundStyle(s.color)
+                        .symbolSize(strong ? 64 : 36)
+                        .opacity(dimmed ? 0.2 : 1)
                 }
             }
             if let selected {
-                RuleMark(x: .value("Datum", selected))
+                RuleMark(x: .value("Tag", axis.center(selected)))
                     .foregroundStyle(.white.opacity(0.4))
                     .lineStyle(StrokeStyle(lineWidth: 1))
                     .annotation(position: .top, spacing: 0,
@@ -407,74 +492,77 @@ private struct LinesChart: View {
             }
         }
         .chartYScale(domain: 0...maxPercent)
-        .chartXScale(domain: xDomain, range: .plotDimension(startPadding: 4, endPadding: 110))
+        .chartXScale(domain: axis.domain, range: axis.scaleRange)
         .chartLegend(.hidden)
         .chartYAxis {
             AxisMarks(position: .leading, values: [0, 50, 100]) { value in
                 AxisGridLine().foregroundStyle(.white.opacity(0.08))
-                AxisValueLabel { if let v = value.as(Int.self) { Text("\(v)%") } }
+                AxisValueLabel { if let v = value.as(Int.self) { yLabel("\(v)%") } }
             }
         }
-        .chartXAxis {
-            AxisMarks(values: axisDates) { value in
-                if let date = value.as(Date.self) {
-                    AxisValueLabel(anchor: .top, collisionResolution: .disabled) {
-                        Text(monthly ? "\(Formatting.isoWeek(date, calendar: calendar))"
-                                     : "\(calendar.component(.day, from: date))")
-                    }
-                }
-            }
-        }
+        .chartXAxis { axis.xAxis }
         .chartOverlay { proxy in
             GeometryReader { geometry in
-                Rectangle().fill(.clear).contentShape(.rect)
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            // Lines: the nearest recorded point.
-                            selected = hoveredDate(location, proxy: proxy, geometry: geometry).flatMap { date in
-                                dates.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }
+                ZStack(alignment: .topLeading) {
+                    endLabels(proxy: proxy, geometry: geometry)
+                    Rectangle().fill(.clear).contentShape(.rect)
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                selected = hoveredDate(location, proxy: proxy, geometry: geometry)
+                                    .flatMap(point(containing:))
+                            case .ended:
+                                selected = nil
                             }
-                        case .ended:
-                            selected = nil
                         }
-                    }
+                }
             }
         }
         .frame(height: 140)
     }
 
-    /// Axis marks drop a value sitting exactly on the upper bound, so the domain ends one hour later.
-    private var xDomain: ClosedRange<Date> {
-        let lower = domain?.lowerBound ?? dates.first ?? Date()
-        let upper = domain?.upperBound ?? dates.last ?? lower
-        return lower...upper.addingTimeInterval(3600)
+    /// The recorded point whose bucket (day or week) contains `date`.
+    private func point(containing date: Date) -> Date? {
+        guard let start = StatsBuckets.bucket(containing: date, starts: dates),
+              date < axis.end(of: start, unit: axis.pointUnit) else { return nil }
+        return start
     }
 
-    /// Every n-th date counted back from the newest, so at most ~8 labels.
-    private var axisDates: [Date] {
-        let all: [Date]
-        if let domain, !monthly {
-            all = sequence(first: domain.lowerBound) { calendar.date(byAdding: .day, value: 1, to: $0) }
-                .prefix { $0 <= domain.upperBound }.map { $0 }
-        } else {
-            all = dates
+    /// Latest value of every series in the reserved space right of the plotted days, nudged apart vertically.
+    private func endLabels(proxy: ChartProxy, geometry: GeometryProxy) -> some View {
+        let frame = proxy.plotFrame.map { geometry[$0] } ?? .zero
+        let x = frame.minX + (proxy.position(forX: axis.domain.upperBound) ?? frame.width - TimeAxis.trailing) + 5
+        let ends = series.compactMap { s in s.points.last.map { (series: s, percent: $0.percent) } }
+        let wished = ends.map { frame.minY + (proxy.position(forY: $0.percent) ?? 0) }
+        let ys = LabelLayout.nudge(wished.map(Double.init), minGap: 12,
+                                   range: Double(frame.minY + 6)...Double(max(frame.minY + 6, frame.maxY - 6)))
+        let width = TimeAxis.trailing - 5
+        return ForEach(ends.indices, id: \.self) { i in
+            Text(Formatting.percent(ends[i].percent).replacingOccurrences(of: " ", with: "\u{202F}"))
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(ends[i].series.color)
+                .opacity(highlight.isDimmed(ends[i].series.id) ? 0.3 : 1)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: width, alignment: .leading)
+                .position(x: x + width / 2, y: ys[i])
         }
-        let step = max(1, Int((Double(all.count) / 8).rounded(.up)))
-        return all.enumerated().filter { (all.count - 1 - $0.offset) % step == 0 }.map(\.element)
+        .allowsHitTesting(false)
     }
 
     private func tooltip(_ date: Date) -> some View {
-        let title = monthly ? "KW \(Formatting.isoWeek(date, calendar: calendar))"
-                            : Formatting.dayTitle(date, calendar: calendar)
+        let title = axis.monthly ? "KW \(Formatting.isoWeek(date, calendar: calendar))"
+                                 : Formatting.dayTitle(date, calendar: calendar)
         return Tooltip {
             Text(title).fontWeight(.bold)
-            ForEach(visible) { s in
+            ForEach(series) { s in
                 if let p = s.points.first(where: { $0.date == date }) {
                     HStack(spacing: 5) {
                         dot(s.color)
                         Text("\(s.name) \(Int(p.percent.rounded()))%")
                     }
+                    .opacity(highlight.isDimmed(s.id) ? 0.55 : 1)
                 }
             }
         }
