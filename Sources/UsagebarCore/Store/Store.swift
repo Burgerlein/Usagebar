@@ -130,6 +130,19 @@ public final class Store: Sendable {
         }
     }
 
+    /// All accounts that have at least one snapshot.
+    public func snapshotAccounts() throws -> [AccountID] {
+        try db.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT DISTINCT account_provider, account_key FROM limit_snapshot
+                ORDER BY account_provider, account_key
+                """).compactMap { row in
+                guard let provider = Provider(rawValue: row["account_provider"]) else { return nil }
+                return AccountID(provider: provider, key: row["account_key"])
+            }
+        }
+    }
+
     private static func snapshot(from row: Row, account: AccountID) throws -> LimitSnapshot {
         let json: Data = row["windows_json"]
         return LimitSnapshot(account: account,

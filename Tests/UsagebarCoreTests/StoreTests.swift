@@ -24,6 +24,18 @@ struct StoreTests {
         #expect(got.map(\.id) == ["a", "b"])
     }
 
+    @Test func snapshotAccountsAreDistinct() throws {
+        let store = try Store(path: ":memory:")
+        #expect(try store.snapshotAccounts().isEmpty)
+        let a = AccountID(provider: .claude, key: "/a")
+        let b = AccountID(provider: .codex, key: "codex")
+        for (acct, t) in [(a, 1.0), (a, 2.0), (b, 3.0)] {
+            try store.insert(LimitSnapshot(account: acct, takenAt: Date(timeIntervalSince1970: t), windows: [], stale: false))
+        }
+        #expect(Set(try store.snapshotAccounts()) == [a, b])
+        #expect(try store.snapshotAccounts().count == 2)
+    }
+
     @Test func earliestEventDate() throws {
         let store = try Store(path: ":memory:")
         #expect(try store.earliestEventDate() == nil)
