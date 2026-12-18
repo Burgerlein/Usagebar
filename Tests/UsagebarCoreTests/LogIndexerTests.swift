@@ -119,4 +119,14 @@ struct LogIndexerTests {
         #expect(snaps.count == 2)
         #expect(snaps.last?.windows.first?.usedPercent == 6)
     }
+
+    @Test func codexSourceWithoutLimitsStoresEventsButNoSnapshots() async throws {
+        let dir = try tempDir()
+        let file = dir.appendingPathComponent("rollout-2026-12-10T17-45-49-xyz.jsonl")
+        try append(codexLine(total: 100, at: "2026-12-10T17:45:53.000Z", limit: 5) + "\n", to: file)
+        let store = try Store(path: ":memory:")
+        let indexer = LogIndexer(store: store, sources: [LogSource(root: dir, kind: .codex, readsLimits: false)])
+        #expect(try await indexer.run() == 1)
+        #expect(try store.latestSnapshot(account: AccountID(provider: .codex, key: "codex")) == nil)
+    }
 }

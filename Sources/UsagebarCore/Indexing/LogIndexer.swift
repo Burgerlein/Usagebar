@@ -4,7 +4,12 @@ public struct LogSource: Sendable {
     public enum Kind: Sendable { case claude, codex }
     public let root: URL
     public let kind: Kind
-    public init(root: URL, kind: Kind) { self.root = root; self.kind = kind }
+    /// Codex only: store the logged rate limits as snapshots of the main Codex account. False for the sessions
+    /// of further Codex logins (their limits come from ZeroSub); their dollars still count as Codex.
+    public let readsLimits: Bool
+    public init(root: URL, kind: Kind, readsLimits: Bool = true) {
+        self.root = root; self.kind = kind; self.readsLimits = readsLimits
+    }
 }
 
 /// Walks Claude Code and Codex JSONL logs, reads only new bytes and writes events/snapshots into the `Store`.
@@ -13,6 +18,7 @@ public actor LogIndexer {
         let url: URL
         let path: String
         let kind: LogSource.Kind
+        let readsLimits: Bool
         let size: Int64
         let mtime: Date
     }
@@ -74,7 +80,7 @@ public actor LogIndexer {
                       let mtime = values.contentModificationDate,
                       seen.insert(url.path).inserted else { continue }
                 result.append(Candidate(url: url, path: url.path, kind: source.kind,
-                                        size: Int64(size), mtime: mtime))
+                                        readsLimits: source.readsLimits, size: Int64(size), mtime: mtime))
             }
         }
         return result.sorted { $0.path < $1.path }
@@ -131,7 +137,7 @@ public actor LogIndexer {
         for line in lines {
             let (event, limits) = parser.consume(line: line)
             if let event { events.append(event) }
-            if let limits, newestSnapshot.map({ limits.takenAt > $0 }) ?? true {
+            if let limits, file.readsLimits, newestSnapshot.map({ limits.takenAt > $0 }) ?? true {
                 snapshots.append(limits)
                 newestSnapshot = limits.takenAt
             }

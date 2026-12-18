@@ -138,10 +138,13 @@ final class AppModel: RefreshSink {
             if let old { await old.stop() }
             guard !Task.isCancelled, self.generation == generation else { return }
             do {
-                let discovered = ClaudeAccounts.discover(home: FileManager.default.homeDirectoryForCurrentUser)
+                // ZeroSub (Paseo plugin) labels are the default names; renames in the settings still win.
+                let zeroSub = ZeroSubUsageReader().read()
+                let discovered = zeroSub.labeling(
+                    ClaudeAccounts.discover(home: FileManager.default.homeDirectoryForCurrentUser))
                 self.discoveredAccounts = discovered
                 let (refresher, aggregator) = try Self.makePipeline(
-                    calendar: self.calendar, accounts: self.accountSettings.applying(to: discovered))
+                    calendar: self.calendar, accounts: self.accountSettings.applying(to: discovered), zeroSub: zeroSub)
                 self.refresher = refresher
                 self.aggregator = aggregator
                 await refresher.start(sink: GenerationSink(model: self, generation: generation),
@@ -195,7 +198,8 @@ final class AppModel: RefreshSink {
         UserDefaults.standard.set(try? JSONEncoder().encode(accountSettings), forKey: Self.settingsKey)
     }
 
-    private static func makePipeline(calendar: Calendar, accounts: [ClaudeAccount]) throws -> (Refresher, Aggregator) {
+    private static func makePipeline(calendar: Calendar, accounts: [ClaudeAccount],
+                                     zeroSub: ZeroSubData) throws -> (Refresher, Aggregator) {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let supportDir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -209,6 +213,14 @@ final class AppModel: RefreshSink {
             LogSource(root: URL(fileURLWithPath: $0.configDir).appendingPathComponent("projects"), kind: .claude)
         }
         sources.append(LogSource(root: home.appendingPathComponent(".codex/sessions"), kind: .codex))
+        // Further Codex logins managed by ZeroSub: their dollars count as Codex, their limits come from ZeroSub.
+        for account in zeroSub.accounts where account.account.provider == .codex {
+            guard let accountHome = account.home else { continue }
+            let sessions = URL(fileURLWithPath: accountHome).appendingPathComponent("sessions")
+            if fm.fileExists(atPath: sessions.path) {
+                sources.append(LogSource(root: sessions, kind: .codex, readsLimits: false))
+            }
+        }
 
         let aggregator = Aggregator(store: store, prices: try PriceStore.load(customURL: customPricesURL), calendar: calendar)
         let refresher = Refresher(
@@ -217,7 +229,8 @@ final class AppModel: RefreshSink {
             aggregator: aggregator,
             claude: ClaudeLimitsClient(credentials: KeychainCredentialReader(), home: home),
             accounts: accounts,
-            extraProviders: [AntigravityProvider()]
+            extraProviders: [AntigravityProvider()],
+            zeroSub: { ZeroSubUsageReader().read() }
         )
         return (refresher, aggregator)
     }

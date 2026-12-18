@@ -99,10 +99,104 @@ struct RefresherTests {
 
     private func make(store: Store, indexer: any LogIndexing = CountingIndexer(),
                       claude: any ClaudeLimitsFetching, accounts: [ClaudeAccount],
-                      extra: [any LimitProvider] = []) -> Refresher {
+                      extra: [any LimitProvider] = [], zeroSub: ZeroSubData = ZeroSubData()) -> Refresher {
         Refresher(indexer: indexer, store: store,
                   aggregator: Aggregator(store: store, prices: (try? PriceTable.bundled()) ?? Self.prices, calendar: Calendar(identifier: .gregorian)),
-                  claude: claude, accounts: accounts, extraProviders: extra, now: { Self.now })
+                  claude: claude, accounts: accounts, extraProviders: extra, zeroSub: { zeroSub }, now: { Self.now })
+    }
+
+    private func zs(_ account: AccountID, label: String = "ZS", managed: Bool = false, home: String? = nil,
+                    age: TimeInterval?, error: String? = nil, pct: Double = 33) -> ZeroSubAccount {
+        let reading = age.map {
+            ZeroSubReading(fetchedAt: Self.now.addingTimeInterval(-$0), error: error,
+                           windows: [LimitWindow(name: "5h", minutes: 300, usedPercent: pct, resetsAt: nil)])
+        }
+        return ZeroSubAccount(account: account, label: label, home: home, managed: managed, reading: reading)
+    }
+
+    // MARK: ZeroSub
+
+    @Test func freshZeroSubReadingReplacesKeychainAndNetwork() async throws {
+        let store = try Store(path: ":memory:")
+        let claude = DenyingClaude(denied: [])
+        let data = ZeroSubData(accounts: [zs(a.id, age: 120)])
+        let r = make(store: store, claude: claude, accounts: [a, b], zeroSub: data)
+        let states = await r.collectStates()
+        #expect(claude.calls("/a") == 0)
+        #expect(claude.calls("/b") == 1)
+        let expected = LimitSnapshot(account: a.id, takenAt: Self.now.addingTimeInterval(-120),
+                                     windows: [LimitWindow(name: "5h", minutes: 300, usedPercent: 33, resetsAt: nil)],
+                                     stale: false)
+        #expect(states[0].snapshot == expected)
+        #expect(states[0].problem == nil)
+        #expect(states[0].name == "A")
+        #expect(try store.latestSnapshot(account: a.id) == expected)
+    }
+
+    @Test func oldOrFailedZeroSubReadingFallsBackToClient() async throws {
+        let store = try Store(path: ":memory:")
+        let claude = DenyingClaude(denied: [])
+        let data = ZeroSubData(accounts: [zs(a.id, age: 11 * 60), zs(b.id, age: 30, error: "HTTP 429")])
+        let r = make(store: store, claude: claude, accounts: [a, b], zeroSub: data)
+        _ = await r.collectStates()
+        #expect(claude.calls("/a") == 1)
+        #expect(claude.calls("/b") == 1)
+    }
+
+    @Test func unchangedZeroSubReadingIsStoredOnce() async throws {
+        let store = try Store(path: ":memory:")
+        let data = ZeroSubData(accounts: [zs(a.id, age: 60)])
+        let r = make(store: store, claude: DenyingClaude(denied: []), accounts: [a], zeroSub: data)
+        await r.refreshNow()
+        await r.refreshNow()
+        #expect(try store.snapshots(account: a.id, from: .distantPast, to: .distantFuture).count == 1)
+    }
+
+    @Test func codexPrefersNewerZeroSubReadingAndUsesLabel() async throws {
+        let store = try Store(path: ":memory:")
+        let codexID = AccountID(provider: .codex, key: "codex")
+        let log = snap(codexID, at: Self.now.timeIntervalSince1970 - 600)
+        try store.insert(log)
+        let newer = ZeroSubData(accounts: [zs(codexID, label: "Privat - Codex", age: 60, pct: 70)])
+        var states = await make(store: store, claude: FakeClaude(results: [:]), accounts: [], zeroSub: newer).collectStates()
+        #expect(states.map(\.name) == ["Privat - Codex"])
+        #expect(states[0].snapshot?.windows.first?.usedPercent == 70)
+        #expect(states[0].snapshot?.takenAt == Self.now.addingTimeInterval(-60))
+
+        let older = ZeroSubData(accounts: [zs(codexID, age: 3600, pct: 1)])
+        let store2 = try Store(path: ":memory:")
+        try store2.insert(log)
+        states = await make(store: store2, claude: FakeClaude(results: [:]), accounts: [], zeroSub: older).collectStates()
+        #expect(states[0].snapshot == log)
+
+        let failed = ZeroSubData(accounts: [zs(codexID, age: 1, error: "boom", pct: 1)])
+        let store3 = try Store(path: ":memory:")
+        try store3.insert(log)
+        states = await make(store: store3, claude: FakeClaude(results: [:]), accounts: [], zeroSub: failed).collectStates()
+        #expect(states[0].snapshot == log)
+    }
+
+    @Test func managedCodexAccountsBecomeExtraTiles() async throws {
+        let store = try Store(path: ":memory:")
+        let codexID = AccountID(provider: .codex, key: "codex")
+        let managed = AccountID(provider: .codex, key: "codex-9276")
+        let silent = AccountID(provider: .codex, key: "codex-0000")
+        let data = ZeroSubData(accounts: [
+            zs(managed, label: "me@example.com", managed: true, age: 30, pct: 12),
+            zs(codexID, label: "Privat - Codex", age: 30),
+            zs(silent, label: "leer", managed: true, age: nil),
+        ])
+        let g = AccountID(provider: .gemini, key: "antigravity")
+        let gemini = FakeProvider(account: g, name: "Gemini", result: .success(snap(g, at: 3)))
+        let states = await make(store: store, claude: FakeClaude(results: ["/a": .success(snap(a.id))]),
+                                accounts: [a], extra: [gemini], zeroSub: data).collectStates()
+        #expect(states.map(\.account) == [a.id, codexID, managed, silent, g])
+        #expect(states[2].name == "me@example.com")
+        #expect(states[2].snapshot?.windows.first?.usedPercent == 12)
+        #expect(states[2].problem == nil)
+        #expect(try store.latestSnapshot(account: managed)?.windows.first?.usedPercent == 12)
+        #expect(states[3].snapshot == nil)
+        #expect(states[3].problem == "Noch keine Limits")
     }
 
     @Test @MainActor func tokenExpiredKeepsLastSnapshotStaleWithProblem() async throws {

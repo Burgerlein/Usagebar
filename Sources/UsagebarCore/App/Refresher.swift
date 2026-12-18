@@ -43,6 +43,7 @@ public actor Refresher {
     private let claude: any ClaudeLimitsFetching
     private var accounts: [ClaudeAccount]
     private let extraProviders: [any LimitProvider]
+    private let zeroSub: @Sendable () -> ZeroSubData
     private let now: @Sendable () -> Date
 
     private var sink: RefreshSink?
@@ -59,12 +60,17 @@ public actor Refresher {
     private var retryDenied = false
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
+    /// A ZeroSub reading at most this old replaces Usagebar's own Claude usage request.
+    static let zeroSubMaxAge: TimeInterval = 600
 
     public init(indexer: any LogIndexing, store: Store, aggregator: Aggregator,
                 claude: any ClaudeLimitsFetching, accounts: [ClaudeAccount],
-                extraProviders: [any LimitProvider], now: @escaping @Sendable () -> Date = Date.init) {
+                extraProviders: [any LimitProvider],
+                zeroSub: @escaping @Sendable () -> ZeroSubData = { ZeroSubData() },
+                now: @escaping @Sendable () -> Date = Date.init) {
         self.indexer = indexer; self.store = store; self.aggregator = aggregator
         self.claude = claude; self.accounts = accounts; self.extraProviders = extraProviders
+        self.zeroSub = zeroSub
         self.now = now
     }
 
@@ -116,12 +122,13 @@ public actor Refresher {
         retryDenied = false
         if let sink { await sink.cycleStarted() }
         let taken = now()
-        let claudeStates = await fetchClaude(taken, retryDenied: retry)
+        let zs = zeroSub()
+        let claudeStates = await fetchClaude(taken, retryDenied: retry, zeroSub: zs)
         let extraStates = await fetchExtra(taken)
-        await push(claudeStates + [codexState()] + extraStates, at: taken, isIndexing: true)
+        await push(claudeStates + codexStates(zs) + extraStates, at: taken, isIndexing: true)
         _ = try? await indexer.run()
         // Codex limits come from its logs, so its state is re-read after indexing.
-        await push(claudeStates + [codexState()] + extraStates, at: now(), isIndexing: false)
+        await push(claudeStates + codexStates(zs) + extraStates, at: now(), isIndexing: false)
     }
 
     private func push(_ states: [AccountState], at: Date, isIndexing: Bool) async {
@@ -130,13 +137,21 @@ public actor Refresher {
         if let sink { await sink.update(accounts: states, totals: totals, at: at, isIndexing: isIndexing) }
     }
 
-    private func fetchClaude(_ at: Date, retryDenied: Bool) async -> [AccountState] {
+    /// A fresh, error-free ZeroSub reading is used as is (no keychain, no request); otherwise the account's
+    /// usage is requested with its own OAuth token.
+    private func fetchClaude(_ at: Date, retryDenied: Bool, zeroSub: ZeroSubData) async -> [AccountState] {
         let accounts = self.accounts
         let claude = self.claude
         let skipped = retryDenied ? [] : keychainDenied
+        let fromZeroSub: [Int: LimitSnapshot] = Dictionary(uniqueKeysWithValues: accounts.enumerated().compactMap { i, account in
+            guard let reading = zeroSub.account(for: account.id)?.reading, reading.error == nil,
+                  !reading.windows.isEmpty, at.timeIntervalSince(reading.fetchedAt) <= Self.zeroSubMaxAge else { return nil }
+            return (i, reading.snapshot(account: account.id))
+        })
         let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
             for (i, account) in accounts.enumerated() {
                 group.addTask {
+                    if let snapshot = fromZeroSub[i] { return (i, .success(snapshot)) }
                     if skipped.contains(account.configDir) { return (i, .failure(ClaudeLimitsError.keychainDenied)) }
                     return (i, await Result { try await claude.fetch(account, now: at) })
                 }
@@ -145,7 +160,7 @@ public actor Refresher {
             for await (i, r) in group { out[i] = r }
             return out
         }
-        for (i, account) in accounts.enumerated() {
+        for (i, account) in accounts.enumerated() where fromZeroSub[i] == nil {
             if case .failure(ClaudeLimitsError.keychainDenied) = results[i]! {
                 keychainDenied.insert(account.configDir)
             } else {
@@ -177,7 +192,7 @@ public actor Refresher {
                        problem: (any Error) -> String) -> AccountState {
         switch result {
         case .success(let snapshot):
-            try? store.insert(snapshot)
+            insertIfNew(snapshot)
             return AccountState(account: account, name: name, snapshot: snapshot, problem: nil)
         case .failure(let error):
             let last = (try? store.latestSnapshot(account: account)) ?? nil
@@ -186,10 +201,39 @@ public actor Refresher {
         }
     }
 
-    private func codexState() -> AccountState {
-        let snapshot = (try? store.latestSnapshot(account: Self.codexID)) ?? nil
-        return AccountState(account: Self.codexID, name: "Codex", snapshot: snapshot,
-                            problem: snapshot == nil ? "Noch keine Codex-Nutzung" : nil)
+    /// ZeroSub readings may repeat across cycles; store each one once.
+    private func insertIfNew(_ snapshot: LimitSnapshot) {
+        let last = (try? store.latestSnapshot(account: snapshot.account)) ?? nil
+        if last?.takenAt != snapshot.takenAt { try? store.insert(snapshot) }
+    }
+
+    /// Main Codex account (limits from its logs or a newer ZeroSub reading), then further Codex logins from ZeroSub.
+    private func codexStates(_ zeroSub: ZeroSubData) -> [AccountState] {
+        let main = zeroSub.account(for: Self.codexID)
+        var snapshot = (try? store.latestSnapshot(account: Self.codexID)) ?? nil
+        if let reading = main?.reading, reading.error == nil, !reading.windows.isEmpty,
+           snapshot.map({ reading.fetchedAt > $0.takenAt }) ?? true {
+            let fresh = reading.snapshot(account: Self.codexID)
+            insertIfNew(fresh)
+            snapshot = fresh
+        }
+        var states = [AccountState(account: Self.codexID, name: main?.label ?? "Codex", snapshot: snapshot,
+                                   problem: snapshot == nil ? "Noch keine Codex-Nutzung" : nil)]
+        for extra in zeroSub.accounts where extra.account.provider == .codex && extra.account != Self.codexID {
+            let name = extra.label ?? extra.account.key
+            if let reading = extra.reading, reading.error == nil, !reading.windows.isEmpty {
+                let fresh = reading.snapshot(account: extra.account)
+                insertIfNew(fresh)
+                states.append(AccountState(account: extra.account, name: name, snapshot: fresh, problem: nil))
+            } else {
+                let last = (try? store.latestSnapshot(account: extra.account)) ?? nil
+                states.append(AccountState(
+                    account: extra.account, name: name,
+                    snapshot: last.map { LimitSnapshot(account: $0.account, takenAt: $0.takenAt, windows: $0.windows, stale: true) },
+                    problem: last == nil ? "Noch keine Limits" : "Limits nicht aktuell"))
+            }
+        }
+        return states
     }
 
     private static func claudeProblem(_ error: any Error) -> String {
