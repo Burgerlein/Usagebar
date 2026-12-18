@@ -4,12 +4,17 @@ import UsagebarCore
 /// Content of the menu bar popover (640 pt, glass background).
 struct PopoverView: View {
     let model: AppModel
-    @State private var showingStats = false
+    @State private var showingStats: Bool
+
+    init(model: AppModel, showingStats: Bool = false) {
+        self.model = model
+        _showingStats = State(initialValue: showingStats)
+    }
 
     var body: some View {
         Group {
             if showingStats {
-                StatsPlaceholder { showingStats = false }
+                StatsView(model: model) { showingStats = false }
             } else {
                 overview
             }
@@ -199,25 +204,5 @@ private struct SettingsRow: View {
             openSettings()
         }
         .keyboardShortcut(",")
-    }
-}
-
-/// Stand-in for the statistics view (Task 10).
-private struct StatsPlaceholder: View {
-    let back: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Button(action: back) {
-                Label("Verlauf", systemImage: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            Text("Verlauf & Statistik folgt.")
-                .font(.callout)
-                .opacity(0.65)
-                .frame(maxWidth: .infinity, minHeight: 200)
-        }
     }
 }

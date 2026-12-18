@@ -76,4 +76,44 @@ struct FormattingTests {
         #expect(Formatting.percent(0) == "0 %")
         #expect(Formatting.percent(99.6) == "100 %")
     }
+
+    // MARK: statistics
+
+    @Test func rangeLabelsMatchSegments() {
+        #expect(StatsRange.allCases.map(Formatting.rangeLabel) == ["7 T", "14 T", "30 T", "Gesamt"])
+    }
+
+    @Test func totalLabelFollowsRange() {
+        #expect(Formatting.totalLabel(.d14, firstBucket: date(2026, 12, 5), calendar: Self.cal) == "Gegenwert 14 T")
+        #expect(Formatting.totalLabel(.d7, firstBucket: nil, calendar: Self.cal) == "Gegenwert 7 T")
+    }
+
+    @Test func totalLabelForAllUsesFirstBucket() {
+        #expect(Formatting.totalLabel(.all, firstBucket: date(2026, 3, 1), calendar: Self.cal) == "Gegenwert seit 1. März")
+        #expect(Formatting.totalLabel(.all, firstBucket: date(2025, 9, 1), calendar: Self.cal) == "Gegenwert seit 1. Sept.")
+        #expect(Formatting.totalLabel(.all, firstBucket: nil, calendar: Self.cal) == "Gegenwert")
+    }
+
+    @Test func maxDayLabelIsZeroPaddedDate() {
+        #expect(Formatting.maxDayLabel(date(2026, 11, 14), calendar: Self.cal) == "teuerster Tag · 14.11.")
+        #expect(Formatting.maxDayLabel(date(2026, 3, 5), calendar: Self.cal) == "teuerster Tag · 05.03.")
+        #expect(Formatting.maxDayLabel(nil, calendar: Self.cal) == "teuerster Tag")
+    }
+
+    @Test func monthNamesAreGerman() {
+        #expect(Formatting.monthShort(date(2026, 3, 1), calendar: Self.cal) == "Mär")
+        #expect(Formatting.monthShort(date(2026, 12, 1), calendar: Self.cal) == "Dez")
+        #expect(Formatting.monthName(date(2026, 12, 1), calendar: Self.cal) == "Dezember")
+        #expect(Formatting.monthTitle(date(2026, 11, 1), calendar: Self.cal) == "Nov 2026")
+    }
+
+    @Test func dayTitleHasWeekdayDayAndMonth() {
+        #expect(Formatting.dayTitle(date(2026, 12, 15), calendar: Self.cal) == "Di 15. Dez")
+    }
+
+    @Test func isoWeekUsesIsoRules() {
+        #expect(Formatting.isoWeek(date(2026, 12, 18), calendar: Self.cal) == 51)
+        #expect(Formatting.isoWeek(date(2027, 1, 1), calendar: Self.cal) == 53) // Fri 1 Jan 2027 belongs to 2026-W53
+        #expect(Formatting.isoWeek(date(2026, 9, 14), calendar: Self.cal) == 38)
+    }
 }

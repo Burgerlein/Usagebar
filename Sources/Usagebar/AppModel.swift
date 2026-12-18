@@ -21,6 +21,9 @@ final class AppModel: RefreshSink {
     }()
 
     @ObservationIgnored private var refresher: Refresher?
+    @ObservationIgnored private var aggregator: Aggregator?
+    /// `--preview`: fixed statistics instead of store queries.
+    @ObservationIgnored private var previewStats: [StatsRange: StatsSummary] = [:]
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
 
     var nextUpdate: Date? { lastUpdate.map { $0.addingTimeInterval(TimeInterval(Self.refreshInterval.components.seconds)) } }
@@ -28,7 +31,7 @@ final class AppModel: RefreshSink {
     /// Live app: builds the pipeline and starts the 5-minute loop.
     init() {
         do {
-            refresher = try Self.makeRefresher(calendar: calendar)
+            (refresher, aggregator) = try Self.makePipeline(calendar: calendar)
         } catch {
             setupProblem = "Start fehlgeschlagen: \(error.localizedDescription)"
         }
@@ -42,8 +45,15 @@ final class AppModel: RefreshSink {
     }
 
     /// Fixed data, no refresher (no keychain, no logs).
-    init(preview accounts: [AccountState], totals: Totals, at: Date) {
+    init(preview accounts: [AccountState], totals: Totals, at: Date, stats: [StatsRange: StatsSummary]) {
+        previewStats = stats
         update(accounts: accounts, totals: totals, at: at)
+    }
+
+    /// Statistics for the stats view; `nil` when the store cannot be queried ("Keine Daten").
+    func stats(_ range: StatsRange) -> StatsSummary? {
+        guard let aggregator else { return previewStats[range] }
+        return try? aggregator.stats(range, now: Date())
     }
 
     func update(accounts: [AccountState], totals: Totals, at: Date) {
@@ -59,7 +69,7 @@ final class AppModel: RefreshSink {
         isRefreshing = false
     }
 
-    private static func makeRefresher(calendar: Calendar) throws -> Refresher {
+    private static func makePipeline(calendar: Calendar) throws -> (Refresher, Aggregator) {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         let supportDir = try fm.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -75,13 +85,15 @@ final class AppModel: RefreshSink {
         }
         sources.append(LogSource(root: home.appendingPathComponent(".codex/sessions"), kind: .codex))
 
-        return Refresher(
+        let aggregator = Aggregator(store: store, prices: try PriceTable.bundled(), calendar: calendar)
+        let refresher = Refresher(
             indexer: LogIndexer(store: store, sources: sources),
             store: store,
-            aggregator: Aggregator(store: store, prices: try PriceTable.bundled(), calendar: calendar),
+            aggregator: aggregator,
             claude: ClaudeLimitsClient(credentials: KeychainCredentialReader(), home: home),
             accounts: accounts,
             extraProviders: []
         )
+        return (refresher, aggregator)
     }
 }

@@ -5,7 +5,9 @@ import UsagebarCore
 @main
 struct UsagebarApp: App {
     /// `--preview`: fake data, no refresher/keychain/logs, popover content also shown in a normal window.
-    static let isPreview = CommandLine.arguments.contains("--preview")
+    static let isPreview = CommandLine.arguments.contains("--preview") || startsOnStats
+    /// `--preview-stats`: like `--preview`, but the preview window opens on the statistics view.
+    static let startsOnStats = CommandLine.arguments.contains("--preview-stats")
 
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var model: AppModel
@@ -45,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Usagebar Preview"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.contentView = NSHostingView(rootView: PopoverView(model: model)
+        window.contentView = NSHostingView(rootView: PopoverView(model: model, showingStats: UsagebarApp.startsOnStats)
             .padding(.horizontal, 24).padding(.top, 40).padding(.bottom, 24)
             .background(PreviewData.backdrop))
         window.setContentSize(window.contentView!.fittingSize)

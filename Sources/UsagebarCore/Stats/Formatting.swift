@@ -37,4 +37,65 @@ public enum Formatting {
         case .gemini: "#4C8DF6"
         }
     }
+
+    // MARK: Statistics
+
+    /// Segment label of a statistics range: `7 T`, `14 T`, `30 T`, `Gesamt`.
+    public static func rangeLabel(_ range: StatsRange) -> String {
+        switch range {
+        case .d7: "7 T"
+        case .d14: "14 T"
+        case .d30: "30 T"
+        case .all: "Gesamt"
+        }
+    }
+
+    /// Caption of the total tile: `Gegenwert 14 T`, for `.all` `Gegenwert seit 1. März` (from the first bucket).
+    public static func totalLabel(_ range: StatsRange, firstBucket: Date?, calendar: Calendar) -> String {
+        guard range == .all else { return "Gegenwert \(rangeLabel(range))" }
+        guard let firstBucket else { return "Gegenwert" }
+        let c = calendar.dateComponents([.day, .month], from: firstBucket)
+        return "Gegenwert seit \(c.day!). \(monthsMedium[c.month! - 1])"
+    }
+
+    /// Caption of the most-expensive-day tile: `teuerster Tag · 14.11.`, without a day just `teuerster Tag`.
+    public static func maxDayLabel(_ date: Date?, calendar: Calendar) -> String {
+        guard let date else { return "teuerster Tag" }
+        let c = calendar.dateComponents([.day, .month], from: date)
+        return String(format: "teuerster Tag · %02d.%02d.", c.day!, c.month!)
+    }
+
+    private static let monthsShort = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"]
+    private static let monthsMedium = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.",
+                                       "Nov.", "Dez."]
+    private static let monthsFull = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
+                                     "Oktober", "November", "Dezember"]
+
+    /// Axis label for a month bucket: `Mär`.
+    public static func monthShort(_ date: Date, calendar: Calendar) -> String {
+        monthsShort[calendar.component(.month, from: date) - 1]
+    }
+
+    /// Full German month name: `Dezember`.
+    public static func monthName(_ date: Date, calendar: Calendar) -> String {
+        monthsFull[calendar.component(.month, from: date) - 1]
+    }
+
+    /// Tooltip title of a day: `Di 15. Dez`.
+    public static func dayTitle(_ date: Date, calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.weekday, .day, .month], from: date)
+        return "\(weekdays[c.weekday! - 1]) \(c.day!). \(monthsShort[c.month! - 1])"
+    }
+
+    /// Tooltip title of a month bucket: `Nov 2026`.
+    public static func monthTitle(_ date: Date, calendar: Calendar) -> String {
+        "\(monthShort(date, calendar: calendar)) \(calendar.component(.year, from: date))"
+    }
+
+    /// ISO week number in the calendar's time zone: `46`.
+    public static func isoWeek(_ date: Date, calendar: Calendar) -> Int {
+        var iso = Calendar(identifier: .iso8601)
+        iso.timeZone = calendar.timeZone
+        return iso.component(.weekOfYear, from: date)
+    }
 }
