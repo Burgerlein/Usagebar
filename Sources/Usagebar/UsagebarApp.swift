@@ -30,8 +30,7 @@ struct UsagebarApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            Text("Einstellungen folgen.")
-                .padding(40)
+            SettingsView(model: model)
         }
     }
 }

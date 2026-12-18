@@ -202,6 +202,7 @@ private struct SettingsRow: View {
         MenuRow(title: "Einstellungen…", systemImage: "gearshape", trailing: "⌘,") {
             NSApplication.shared.activate()
             openSettings()
+            NSApplication.shared.activate()
         }
         .keyboardShortcut(",")
     }
