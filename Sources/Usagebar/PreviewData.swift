@@ -24,15 +24,13 @@ enum PreviewData {
                     LimitWindow(name: "Claude & GPT Woche", minutes: 10080, usedPercent: 55, resetsAt: h(103)),
                 ], stale: false), problem: nil)
         }
+        // Claude: two subscriptions; Codex: the same subscription detected twice (collapses to one tile member).
         let accounts = [
-            state(.claude, "/a", "Claude Arbeit", 84, 61, h(1.75), h(68)),
-            state(.claude, "/b", "Claude Privat", 22, 35, h(3.5), h(150)),
-            state(.claude, "/c", "Claude Config", 0, 12, nil, h(119), stale: true,
-                  problem: "Login abgelaufen – Claude einmal starten"),
-            state(.codex, "codex", "Codex", 2, 100, h(0.6), h(119.2)),
+            state(.claude, "/a", "Arbeit", 84, 61, h(1.75), h(68)),
+            state(.claude, "/b", "privat", 22, 35, h(3.5), h(150), stale: true),
+            state(.codex, "codex-managed", "Privat - Codex", 43, 8, h(0.6), h(119.2)),
+            state(.codex, "codex", "me@example.com", 43, 8, h(0.6), h(119.2)),
             geminiState(),
-            AccountState(account: AccountID(provider: .codex, key: "codex-managed"), name: "Codex Zweitlogin",
-                         snapshot: nil, problem: "Noch keine Limits"),
         ]
         let totals = Totals(
             today: Money(usd: 47.2, unpricedTokens: 1200),
@@ -62,7 +60,6 @@ enum PreviewData {
     private static let dailyPercent: [String: [Double]] = [
         "/a": [12, 14, 22, 35, 48, 63, 74, 78, 80, 9, 28, 41, 52, 61],
         "/b": [5, 5, 9, 14, 20, 22, 26, 30, 30, 2, 8, 15, 27, 35],
-        "/c": [0, 0, 0, 4, 4, 6, 8, 8, 8, 0, 3, 6, 9, 12],
         "antigravity": [0, 0, 3, 6, 10, 12, 12, 12, 12, 15, 18, 18, 18, 18],
         "codex": [20, 20, 24, 31, 35, 40, 44, 44, 44, 46, 0, 0, 1, 1],
     ]
@@ -75,12 +72,11 @@ enum PreviewData {
     private static let weeklyPeak: [String: [Double]] = [
         "/a": [55, 62, 70, 81, 100, 74, 68, 92, 100, 100, 85, 77, 96, 61],
         "/b": [20, 25, 31, 28, 40, 36, 30, 45, 52, 48, 41, 38, 44, 35],
-        "/c": [0, 0, 5, 8, 12, 10, 6, 14, 18, 16, 12, 9, 15, 12],
         "antigravity": [5, 8, 12, 10, 14, 20, 22, 18, 25, 30, 24, 20, 22, 18],
         "codex": [30, 35, 28, 40, 52, 48, 44, 60, 58, 46, 50, 44, 40, 1],
     ]
     private static let lineAccounts: [String: Provider] = [
-        "/a": .claude, "/b": .claude, "/c": .claude, "antigravity": .gemini, "codex": .codex,
+        "/a": .claude, "/b": .claude, "antigravity": .gemini, "codex": .codex,
     ]
 
     static func stats(_ range: StatsRange, now: Date, calendar: Calendar) -> StatsSummary {

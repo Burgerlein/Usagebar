@@ -33,13 +33,6 @@ struct PopoverView: View {
                 Text(problem).font(.callout).foregroundStyle(.orange).padding(.bottom, 10)
             }
             tileGrid
-            if model.accounts.contains(where: { $0.account.provider == .claude }) {
-                Text("Claude gesamt \(model.moneyText(model.totals.byProviderToday[.claude]?.usd ?? 0))")
-                    .font(.system(size: 13, weight: .semibold))
-                    .monospacedDigit()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
-            }
             Text("äußerer Ring = 5‑h‑Session · innerer Ring = Woche")
                 .font(.system(size: 11))
                 .opacity(0.7)
@@ -89,14 +82,20 @@ struct PopoverView: View {
     // MARK: Tiles
 
     private var tileGrid: some View {
-        let tiles = Array(model.accounts.enumerated())
+        let now = model.lastUpdate ?? Date()
+        let tiles = TileGrouping.group(model.accounts, now: now)
+        let lineRows = max(2, tiles.map(ProviderTileView.lineCount).max() ?? 2)
         let rows = stride(from: 0, to: tiles.count, by: 3).map { Array(tiles[$0..<min($0 + 3, tiles.count)]) }
         return Grid(horizontalSpacing: 10, verticalSpacing: 10) {
             ForEach(rows.indices, id: \.self) { r in
                 GridRow {
                     ForEach(0..<3, id: \.self) { c in
                         if c < rows[r].count {
-                            tile(index: rows[r][c].offset, state: rows[r][c].element)
+                            let tile = rows[r][c]
+                            ProviderTileView(tile: tile,
+                                             dollars: model.totals.byProviderToday[tile.provider]
+                                                 .map { model.moneyText($0.usd) } ?? "–",
+                                             lineRows: lineRows, now: now, calendar: model.calendar)
                         } else {
                             Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                         }
@@ -104,22 +103,6 @@ struct PopoverView: View {
                 }
             }
         }
-    }
-
-    private func tile(index: Int, state: AccountState) -> some View {
-        let provider = state.account.provider
-        let claudeIndex = model.accounts[..<index].filter { $0.account.provider == .claude }.count
-        let dollars: String? = switch provider {
-        case .claude: nil
-        // Further Codex logins share the Codex total (no per-login split); only the main tile shows it.
-        case .codex: state.account.key == "codex" ? model.moneyText(model.totals.byProviderToday[.codex]?.usd ?? 0) : nil
-        case .gemini: model.totals.byProviderToday[.gemini].map { model.moneyText($0.usd) } ?? "–"
-        }
-        return AccountTile(state: state,
-                           color: Color(hex: Formatting.tileColorHex(provider: provider, claudeIndex: claudeIndex)),
-                           dollars: dollars,
-                           now: model.lastUpdate ?? Date(),
-                           calendar: model.calendar)
     }
 
     // MARK: Menu
