@@ -13,6 +13,8 @@ public enum TileGrouping {
     static let order: [Provider] = [.claude, .codex, .gemini]
     static let percentTolerance = 0.5
     static let resetTolerance: TimeInterval = 120
+    /// Readings fetched at different times may differ by the usage in between (never downwards).
+    static let growthTolerance = 5.0
 
     public static func group(_ states: [AccountState], now: Date) -> [ProviderTile] {
         order.compactMap { provider in
@@ -23,8 +25,12 @@ public enum TileGrouping {
                 members.insert(members.remove(at: main), at: 0)
             }
             var kept: [AccountState] = []
-            for member in members where !kept.contains(where: { sameSubscription($0, member, now: now) }) {
-                kept.append(member)
+            for member in members {
+                if let index = kept.firstIndex(where: { sameSubscription($0, member, now: now) }) {
+                    kept[index] = newestReading(kept[index], member)
+                } else {
+                    kept.append(member)
+                }
             }
             if kept.contains(where: { $0.snapshot != nil }) {
                 kept.removeAll { $0.snapshot == nil && $0.problem == nil }
@@ -33,16 +39,26 @@ public enum TileGrouping {
         }
     }
 
-    /// Both have a snapshot and equal 5h and week windows (percent ±0.5, reset ±2 min).
+    /// The kept member with the fresher of both snapshots.
+    static func newestReading(_ kept: AccountState, _ duplicate: AccountState) -> AccountState {
+        guard let new = duplicate.snapshot, let old = kept.snapshot, new.takenAt > old.takenAt else { return kept }
+        return AccountState(account: kept.account, name: kept.name, snapshot: new, problem: kept.problem)
+    }
+
+    /// Both have a snapshot, the 5h and week windows reset at the same time (±2 min) and show the same usage:
+    /// equal (±0.5) or, for readings fetched at different times, the newer at most 5 points above the older.
     static func sameSubscription(_ a: AccountState, _ b: AccountState, now: Date) -> Bool {
         guard let sa = a.snapshot, let sb = b.snapshot else { return false }
+        let (older, newer) = sa.takenAt <= sb.takenAt ? (sa, sb) : (sb, sa)
         return [Aggregator.fiveHourMinutes, Aggregator.weekMinutes].allSatisfy { minutes in
-            guard let wa = sa.windows.first(where: { $0.minutes == minutes }),
-                  let wb = sb.windows.first(where: { $0.minutes == minutes }) else { return false }
-            guard abs(wa.effectivePercent(now: now) - wb.effectivePercent(now: now)) <= percentTolerance else { return false }
-            switch (wa.resetsAt, wb.resetsAt) {
+            guard let wo = older.windows.first(where: { $0.minutes == minutes }),
+                  let wn = newer.windows.first(where: { $0.minutes == minutes }) else { return false }
+            let growth = wn.effectivePercent(now: now) - wo.effectivePercent(now: now)
+            let maxGrowth = older.takenAt == newer.takenAt ? percentTolerance : growthTolerance
+            guard growth >= -percentTolerance, growth <= maxGrowth else { return false }
+            switch (wo.resetsAt, wn.resetsAt) {
             case (nil, nil): return true
-            case let (ra?, rb?): return abs(ra.timeIntervalSince(rb)) <= resetTolerance
+            case let (ro?, rn?): return abs(ro.timeIntervalSince(rn)) <= resetTolerance
             default: return false
             }
         }

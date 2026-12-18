@@ -6,10 +6,11 @@ struct TileGroupingTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     func state(_ provider: Provider, _ key: String, _ five: Double?, _ week: Double = 8,
-               fiveReset: TimeInterval = 3600, weekReset: TimeInterval = 86_400, problem: String? = nil) -> AccountState {
+               fiveReset: TimeInterval = 3600, weekReset: TimeInterval = 86_400, age: TimeInterval = 0,
+               problem: String? = nil) -> AccountState {
         let id = AccountID(provider: provider, key: key)
         let snapshot = five.map {
-            LimitSnapshot(account: id, takenAt: now, windows: [
+            LimitSnapshot(account: id, takenAt: now.addingTimeInterval(-age), windows: [
                 LimitWindow(name: "5h", minutes: 300, usedPercent: $0, resetsAt: now.addingTimeInterval(fiveReset)),
                 LimitWindow(name: "Woche", minutes: 10080, usedPercent: week, resetsAt: now.addingTimeInterval(weekReset)),
             ], stale: false)
@@ -36,6 +37,26 @@ struct TileGroupingTests {
         let tiles = TileGrouping.group([
             state(.codex, "codex", 43, 8),
             state(.codex, "managed", 12, 8),
+        ], now: now)
+        #expect(keys(tiles) == [["codex", "managed"]])
+    }
+
+    /// Live case: ZeroSub fetched both logins 10 minutes apart; usage grew in between, resets are identical.
+    @Test func sameSubscriptionReadAtDifferentTimesCollapsesToNewestReading() {
+        let tiles = TileGrouping.group([
+            state(.codex, "codex", 43, 8, age: 600),
+            state(.codex, "managed", 44, 8, age: 0),
+        ], now: now)
+        #expect(keys(tiles) == [["codex"]])
+        let five = tiles[0].members[0].snapshot?.windows.first { $0.minutes == 300 }
+        #expect(five?.usedPercent == 44)
+    }
+
+    /// Usage never drops within a window: an older reading above a newer one means two subscriptions.
+    @Test func olderHigherReadingStaysSeparate() {
+        let tiles = TileGrouping.group([
+            state(.codex, "codex", 44, 8, age: 600),
+            state(.codex, "managed", 40, 8, age: 0),
         ], now: now)
         #expect(keys(tiles) == [["codex", "managed"]])
     }
