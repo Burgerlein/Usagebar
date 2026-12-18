@@ -51,9 +51,12 @@ final class AppModel: RefreshSink {
     }
 
     /// Statistics for the stats view; `nil` when the store cannot be queried ("Keine Daten").
-    func stats(_ range: StatsRange) -> StatsSummary? {
+    /// The store query runs off the main actor (`.all` scans every event; the indexer may hold the database).
+    func stats(_ range: StatsRange) async -> StatsSummary? {
         guard let aggregator else { return previewStats[range] }
-        return try? aggregator.stats(range, now: Date())
+        return await Task.detached(priority: .userInitiated) {
+            try? aggregator.stats(range, now: Date())
+        }.value
     }
 
     func update(accounts: [AccountState], totals: Totals, at: Date) {

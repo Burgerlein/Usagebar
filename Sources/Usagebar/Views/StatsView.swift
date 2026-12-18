@@ -10,6 +10,7 @@ struct StatsView: View {
     @State private var range: StatsRange = .d14
     @State private var summary: StatsSummary?
     @State private var loaded = false
+    @State private var loading = false
 
     private struct LoadKey: Equatable { let range: StatsRange; let update: Date? }
 
@@ -36,12 +37,16 @@ struct StatsView: View {
                     .opacity(0.65)
                     .frame(maxWidth: .infinity, minHeight: 200)
             } else {
-                Color.clear.frame(height: 200)
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 200)
             }
         }
         .task(id: LoadKey(range: range, update: model.lastUpdate)) {
-            summary = model.stats(range)
+            loading = true
+            let result = await model.stats(range)
+            guard !Task.isCancelled else { return } // a newer range/update is already loading
+            summary = result
             loaded = true
+            loading = false
         }
     }
 
@@ -56,6 +61,9 @@ struct StatsView: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
             Spacer()
+            if loading && summary != nil {
+                ProgressView().controlSize(.small).padding(.trailing, 6)
+            }
             Picker("Zeitraum", selection: $range) {
                 ForEach(StatsRange.allCases, id: \.self) { Text(Formatting.rangeLabel($0)).tag($0) }
             }
@@ -184,12 +192,12 @@ private func dot(_ color: Color) -> some View {
     Circle().fill(color).frame(width: 7, height: 7)
 }
 
-/// Maps a hover location to the nearest date in `dates` (chart overlay coordinates).
-private func nearestDate(to location: CGPoint, in dates: [Date], proxy: ChartProxy, geometry: GeometryProxy) -> Date? {
+/// The x date under a hover location (chart overlay coordinates); `nil` outside the plot area.
+private func hoveredDate(_ location: CGPoint, proxy: ChartProxy, geometry: GeometryProxy) -> Date? {
     guard let plot = proxy.plotFrame else { return nil }
     let frame = geometry[plot]
-    guard frame.contains(location), let date: Date = proxy.value(atX: location.x - frame.origin.x) else { return nil }
-    return dates.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }
+    guard frame.contains(location) else { return nil }
+    return proxy.value(atX: location.x - frame.origin.x)
 }
 
 // MARK: - Bars
@@ -255,8 +263,10 @@ private struct BarsChart: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
-                            selected = nearestDate(to: location, in: bars.map(\.bucketStart),
-                                                   proxy: proxy, geometry: geometry)
+                            // A bar spans [bucketStart, next bucketStart).
+                            selected = hoveredDate(location, proxy: proxy, geometry: geometry).flatMap {
+                                StatsBuckets.bucket(containing: $0, starts: bars.map(\.bucketStart))
+                            }
                         case .ended:
                             selected = nil
                         }
@@ -314,7 +324,9 @@ private struct LinesChart: View {
     @State private var selected: Date?
 
     private var visible: [LineSeries] { series.filter { $0.isDefault || extras.contains($0.id) } }
-    private var hidden: [LineSeries] { series.filter { !$0.isDefault } }
+    /// Series behind the "+ n weitere" menu (shown only when toggled on).
+    private var optional: [LineSeries] { series.filter { !$0.isDefault } }
+    private var hiddenCount: Int { optional.filter { !extras.contains($0.id) }.count }
     private var dates: [Date] { Array(Set(visible.flatMap { $0.points.map(\.date) })).sorted() }
     private var maxPercent: Double { max(100, visible.flatMap { $0.points.map(\.percent) }.max() ?? 0) }
 
@@ -339,15 +351,15 @@ private struct LinesChart: View {
                     Text(s.name)
                 }
             }
-            if !hidden.isEmpty {
+            if !optional.isEmpty {
                 Menu {
-                    ForEach(hidden) { s in
+                    ForEach(optional) { s in
                         Toggle(s.name, isOn: Binding(
                             get: { extras.contains(s.id) },
                             set: { on in if on { extras.insert(s.id) } else { extras.remove(s.id) } }))
                     }
                 } label: {
-                    Text("+ \(hidden.count) weitere")
+                    Text(hiddenCount > 0 ? "+ \(hiddenCount) weitere" : "alle angezeigt")
                 }
                 .menuStyle(.button)
                 .buttonStyle(.plain)
@@ -419,7 +431,10 @@ private struct LinesChart: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let location):
-                            selected = nearestDate(to: location, in: dates, proxy: proxy, geometry: geometry)
+                            // Lines: the nearest recorded point.
+                            selected = hoveredDate(location, proxy: proxy, geometry: geometry).flatMap { date in
+                                dates.min { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }
+                            }
                         case .ended:
                             selected = nil
                         }
