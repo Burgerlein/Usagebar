@@ -12,6 +12,9 @@ public struct Totals: Sendable {
     /// Monday 00:00 of the current week through now.
     public let week: Money
     public let byProviderToday: [Provider: Money]
+    public init(today: Money, week: Money, byProviderToday: [Provider: Money]) {
+        self.today = today; self.week = week; self.byProviderToday = byProviderToday
+    }
 }
 
 public enum StatsRange: CaseIterable, Sendable { case d7, d14, d30, all }
@@ -25,6 +28,12 @@ public struct StatsSummary: Sendable {
     public let bars: [(bucketStart: Date, byProvider: [Provider: Double])]
     /// Per account: last snapshot of the day (week-start max for `.all`) of the 10080-min window.
     public let weeklyLines: [AccountID: [(date: Date, percent: Double)]]
+    public init(total: Money, perDay: Money, maxDay: (date: Date, money: Money)?, fiveHourHits: Int,
+                bars: [(bucketStart: Date, byProvider: [Provider: Double])],
+                weeklyLines: [AccountID: [(date: Date, percent: Double)]]) {
+        self.total = total; self.perDay = perDay; self.maxDay = maxDay; self.fiveHourHits = fiveHourHits
+        self.bars = bars; self.weeklyLines = weeklyLines
+    }
 }
 
 public struct Aggregator: Sendable {
@@ -96,7 +105,7 @@ public struct Aggregator: Sendable {
         var total = Money()
         var perDayMoney: [Date: Money] = [:]
         var barValues: [Date: [Provider: Double]] = [:]
-        for e in try store.events(from: start, to: end) {
+        for e in try store.events(from: start, to: end) where e.timestamp <= now {
             add(e, to: &total)
             let day = calendar.startOfDay(for: e.timestamp)
             add(e, to: &perDayMoney[day, default: Money()])
@@ -119,7 +128,7 @@ public struct Aggregator: Sendable {
 
         let maxDay = perDayMoney.max { a, b in
             a.value.usd != b.value.usd ? a.value.usd < b.value.usd : a.key > b.key
-        }.map { (date: $0.key, money: $0.value) }
+        }.flatMap { $0.value.usd > 0 ? (date: $0.key, money: $0.value) : nil }
 
         // Limits.
         var fiveHourHits = 0
@@ -146,13 +155,16 @@ public struct Aggregator: Sendable {
     }
 
     /// Hits = snapshots whose 5h window is at >= 100 %. Hits sharing a `resetsAt` count once; consecutive
-    /// hits without `resetsAt` count once as well.
+    /// hits without `resetsAt` (no non-hit snapshot in between) count once as well.
     private func countFiveHourHits(_ snapshots: [LimitSnapshot]) -> Int {
         var seen = Set<Date>()
         var previousWasNil = false
         var count = 0
         for s in snapshots {
-            guard let w = s.windows.first(where: { $0.minutes == Self.fiveHourMinutes }), w.usedPercent >= 100 else { continue }
+            guard let w = s.windows.first(where: { $0.minutes == Self.fiveHourMinutes }), w.usedPercent >= 100 else {
+                previousWasNil = false
+                continue
+            }
             if let reset = w.resetsAt {
                 if seen.insert(reset).inserted { count += 1 }
                 previousWasNil = false

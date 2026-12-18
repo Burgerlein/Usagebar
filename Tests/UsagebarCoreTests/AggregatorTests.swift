@@ -80,6 +80,25 @@ struct AggregatorTests {
         #expect(s.fiveHourHits == 2)
     }
 
+    @Test func nilResetHitsSeparatedByNonHitCountSeparately() throws {
+        let agg = try make(snapshots: [
+            snap(acct, date(2026, 12, 18, 9), five: 100),
+            snap(acct, date(2026, 12, 18, 10), five: 100),
+            snap(acct, date(2026, 12, 18, 11), five: 40),
+            snap(acct, date(2026, 12, 18, 12), five: 100),
+        ])
+        #expect(try agg.stats(.d7, now: date(2026, 12, 18, 13)).fiveHourHits == 2)
+    }
+
+    @Test func maxDayNilWhenOnlyUnpricedAndFutureEventsIgnored() throws {
+        let agg = try make([event("a", date(2026, 12, 18, 9), model: "zzz", input: 5),
+                            event("b", date(2026, 12, 18, 18), input: 1_000_000)])
+        let s = try agg.stats(.d7, now: date(2026, 12, 18, 12))
+        #expect(s.maxDay == nil)
+        #expect(s.total.usd == 0)
+        #expect(s.total.unpricedTokens == 5)
+    }
+
     @Test func d14HasFourteenDailyBucketsIncludingEmptyDays() throws {
         let agg = try make([event("a", date(2026, 12, 18, 9), input: 1_000_000)])
         let s = try agg.stats(.d14, now: date(2026, 12, 18, 12))
