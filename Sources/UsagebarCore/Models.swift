@@ -39,6 +39,12 @@ public struct LimitWindow: Equatable, Codable, Sendable {
     public init(name: String, minutes: Int, usedPercent: Double, resetsAt: Date?) {
         self.name = name; self.minutes = minutes; self.usedPercent = usedPercent; self.resetsAt = resetsAt
     }
+
+    /// 0 once the window has reset (`resetsAt` in the past); the logged percent is stale then.
+    public func effectivePercent(now: Date) -> Double {
+        if let resetsAt, resetsAt < now { return 0 }
+        return usedPercent
+    }
 }
 
 public struct LimitSnapshot: Equatable, Sendable {
