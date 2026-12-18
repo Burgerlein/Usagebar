@@ -33,6 +33,24 @@ private struct FakeClaude: ClaudeLimitsFetching {
     }
 }
 
+/// Counts fetches per account; `denied` accounts throw `.keychainDenied`.
+private final class DenyingClaude: ClaudeLimitsFetching, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String: Int] = [:]
+    private var deniedDirs: Set<String>
+    init(denied: Set<String>) { deniedDirs = denied }
+    func calls(_ dir: String) -> Int { lock.withLock { calls[dir, default: 0] } }
+    func allow(_ dir: String) { lock.withLock { _ = deniedDirs.remove(dir) } }
+    func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot {
+        let denied = lock.withLock {
+            calls[account.configDir, default: 0] += 1
+            return deniedDirs.contains(account.configDir)
+        }
+        if denied { throw ClaudeLimitsError.keychainDenied }
+        return LimitSnapshot(account: account.id, takenAt: now, windows: [], stale: false)
+    }
+}
+
 private struct FakeProvider: LimitProvider {
     let account: AccountID
     let name: String
@@ -119,6 +137,29 @@ struct RefresherTests {
         #expect(states.prefix(4).map(\.problem) == ["Nicht angemeldet", "Abfrage gedrosselt",
                                                     "Abfrage fehlgeschlagen", "Abfrage fehlgeschlagen"])
         #expect(states[0].snapshot == nil)
+    }
+
+    @Test @MainActor func deniedKeychainIsOnlyRetriedOnManualRefresh() async throws {
+        let store = try Store(path: ":memory:")
+        let claude = DenyingClaude(denied: ["/a"])
+        let r = make(store: store, claude: claude, accounts: [a, b])
+        let sink = CapturingSink()
+        await r.start(sink: sink, interval: .seconds(3600))
+        while sink.cyclesStarted == 0 { await Task.yield() }   // the loop's first cycle is running
+        await r.refreshNow()
+        await r.refreshNow()
+        #expect(claude.calls("/a") == 1)                 // denied once, then skipped by automatic cycles
+        #expect(claude.calls("/b") >= 2)
+        #expect(sink.updates.last?[0].problem == "Schlüsselbund-Zugriff verweigert – im Popup erneut versuchen")
+        await r.refreshNow(manual: true)
+        #expect(claude.calls("/a") == 2)                 // manual refresh asks the keychain again
+        claude.allow("/a")
+        await r.refreshNow(manual: true)
+        #expect(claude.calls("/a") == 3)
+        #expect(sink.updates.last?[0].problem == nil)
+        await r.refreshNow()
+        #expect(claude.calls("/a") == 4)                 // allowed again: automatic cycles fetch it
+        await r.stop()
     }
 
     @Test func codexStateComesFromStoreAndIsNotReinserted() async throws {

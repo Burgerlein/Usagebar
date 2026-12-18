@@ -7,6 +7,11 @@ private struct FakeReader: CredentialReader {
     func readGenericPassword(service: String) throws -> Data? { data }
 }
 
+private struct ThrowingReader: CredentialReader {
+    let status: OSStatus
+    func readGenericPassword(service: String) throws -> Data? { throw KeychainReadError(status: status) }
+}
+
 private final class StubProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -70,6 +75,17 @@ struct ClaudeLimitsTests {
     @Test func missingCredentialsThrowsNoCredentials() async {
         let client = ClaudeLimitsClient(credentials: FakeReader(data: nil))
         await #expect(throws: ClaudeLimitsError.noCredentials) { try await client.fetch(account, now: now) }
+    }
+
+    @Test(arguments: [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed])
+    func deniedKeychainThrowsKeychainDenied(status: OSStatus) async {
+        let client = ClaudeLimitsClient(credentials: ThrowingReader(status: status))
+        await #expect(throws: ClaudeLimitsError.keychainDenied) { try await client.fetch(account, now: now) }
+    }
+
+    @Test func otherKeychainErrorIsPassedThrough() async {
+        let client = ClaudeLimitsClient(credentials: ThrowingReader(status: errSecInternalError))
+        await #expect(throws: KeychainReadError(status: errSecInternalError)) { try await client.fetch(account, now: now) }
     }
 
     @Test func expiredTokenThrowsWithoutRequest() async {

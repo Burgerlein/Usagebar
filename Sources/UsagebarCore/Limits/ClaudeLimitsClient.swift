@@ -1,13 +1,25 @@
 import Foundation
 import Security
 
-public enum ClaudeLimitsError: Error, Equatable { case noCredentials, tokenExpired, http(Int), badResponse }
+public enum ClaudeLimitsError: Error, Equatable {
+    case noCredentials, tokenExpired, http(Int), badResponse
+    /// The user denied (or could not be asked for) keychain access.
+    case keychainDenied
+}
 
 public protocol CredentialReader: Sendable {
     func readGenericPassword(service: String) throws -> Data?
 }
 
-public struct KeychainReadError: Error, Equatable { public let status: OSStatus }
+public struct KeychainReadError: Error, Equatable {
+    public let status: OSStatus
+    public init(status: OSStatus) { self.status = status }
+
+    /// The user cancelled the access prompt, failed to authenticate, or no prompt could be shown.
+    var isDenial: Bool {
+        [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed].contains(status)
+    }
+}
 
 /// Read-only access to the macOS keychain. Never writes, never refreshes.
 public struct KeychainCredentialReader: CredentialReader {
@@ -39,9 +51,13 @@ public struct ClaudeLimitsClient: Sendable {
 
     public func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot {
         let service = ClaudeAccounts.keychainService(configDir: account.configDir, home: home)
-        guard let raw = try credentials.readGenericPassword(service: service) else {
-            throw ClaudeLimitsError.noCredentials
+        let stored: Data?
+        do {
+            stored = try credentials.readGenericPassword(service: service)
+        } catch let error as KeychainReadError where error.isDenial {
+            throw ClaudeLimitsError.keychainDenied
         }
+        guard let raw = stored else { throw ClaudeLimitsError.noCredentials }
         guard let json = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
               let oauth = json["claudeAiOauth"] as? [String: Any],
               let token = oauth["accessToken"] as? String, !token.isEmpty else {

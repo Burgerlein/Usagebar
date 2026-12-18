@@ -52,6 +52,11 @@ public actor Refresher {
     private var stopped = false
     /// Last successfully computed totals; reused when a totals query fails.
     private var lastTotals: Totals?
+    /// Config dirs whose keychain access was denied. Automatic cycles skip them (no prompt every 5 min);
+    /// only a manual refresh asks the keychain again.
+    private var keychainDenied: Set<String> = []
+    /// A manual refresh asked to retry denied accounts; consumed by the next cycle that starts.
+    private var retryDenied = false
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
 
@@ -63,13 +68,19 @@ public actor Refresher {
         self.now = now
     }
 
-    public func refreshNow() async {
+    /// `manual`: user-triggered; also retries accounts whose keychain access was denied.
+    public func refreshNow(manual: Bool = false) async {
         if stopped { return }
-        if let inFlight { return await inFlight.value }
+        if manual { retryDenied = true }
+        if let running = inFlight {
+            await running.value
+            // The joined cycle may have started before this manual request and skipped denied accounts.
+            guard manual, retryDenied, !keychainDenied.isEmpty, !stopped else { return }
+        }
         let task = Task { await self.runCycle() }
         inFlight = task
         await task.value
-        inFlight = nil
+        if inFlight == task { inFlight = nil }
     }
 
     public func start(sink: RefreshSink, interval: Duration = .seconds(300)) {
@@ -101,9 +112,11 @@ public actor Refresher {
     // MARK: - Cycle
 
     private func runCycle() async {
+        let retry = retryDenied
+        retryDenied = false
         if let sink { await sink.cycleStarted() }
         let taken = now()
-        let claudeStates = await fetchClaude(taken)
+        let claudeStates = await fetchClaude(taken, retryDenied: retry)
         let extraStates = await fetchExtra(taken)
         await push(claudeStates + [codexState()] + extraStates, at: taken, isIndexing: true)
         _ = try? await indexer.run()
@@ -117,16 +130,27 @@ public actor Refresher {
         if let sink { await sink.update(accounts: states, totals: totals, at: at, isIndexing: isIndexing) }
     }
 
-    private func fetchClaude(_ at: Date) async -> [AccountState] {
+    private func fetchClaude(_ at: Date, retryDenied: Bool) async -> [AccountState] {
         let accounts = self.accounts
         let claude = self.claude
+        let skipped = retryDenied ? [] : keychainDenied
         let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
             for (i, account) in accounts.enumerated() {
-                group.addTask { (i, await Result { try await claude.fetch(account, now: at) }) }
+                group.addTask {
+                    if skipped.contains(account.configDir) { return (i, .failure(ClaudeLimitsError.keychainDenied)) }
+                    return (i, await Result { try await claude.fetch(account, now: at) })
+                }
             }
             var out: [Int: Result<LimitSnapshot, any Error>] = [:]
             for await (i, r) in group { out[i] = r }
             return out
+        }
+        for (i, account) in accounts.enumerated() {
+            if case .failure(ClaudeLimitsError.keychainDenied) = results[i]! {
+                keychainDenied.insert(account.configDir)
+            } else {
+                keychainDenied.remove(account.configDir)
+            }
         }
         return accounts.enumerated().map { i, account in
             state(account: account.id, name: account.name, result: results[i]!) { Self.claudeProblem($0) }
@@ -172,6 +196,7 @@ public actor Refresher {
         switch error as? ClaudeLimitsError {
         case .tokenExpired: "Login abgelaufen – Claude einmal starten"
         case .noCredentials: "Nicht angemeldet"
+        case .keychainDenied: "Schlüsselbund-Zugriff verweigert – im Popup erneut versuchen"
         case .http(429): "Abfrage gedrosselt"
         default: "Abfrage fehlgeschlagen"
         }

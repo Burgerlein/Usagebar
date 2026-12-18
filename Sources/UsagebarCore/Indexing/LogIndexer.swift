@@ -22,7 +22,14 @@ public actor LogIndexer {
 
     public init(store: Store, sources: [LogSource]) {
         self.store = store
-        self.sources = sources
+        self.sources = Self.uniqueSources(sources)
+    }
+
+    /// First source per resolved root: `~/.claude/projects` is both the default root and the default
+    /// account's config dir, and walking it twice per cycle is pure overhead.
+    static func uniqueSources(_ sources: [LogSource]) -> [LogSource] {
+        var seen = Set<String>()
+        return sources.filter { seen.insert($0.root.resolvingSymlinksInPath().standardizedFileURL.path).inserted }
     }
 
     /// Indexes all sources once. Returns the number of newly stored events.

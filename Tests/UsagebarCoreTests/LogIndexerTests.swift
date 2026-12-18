@@ -87,6 +87,21 @@ struct LogIndexerTests {
         #expect(try await indexer.run() == 0)
     }
 
+    @Test func sourcesWithSameResolvedRootAreWalkedOnce() throws {
+        let real = try tempDir()
+        let holder = try tempDir()
+        let link = holder.appendingPathComponent("projects")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let other = try tempDir()
+        let unique = LogIndexer.uniqueSources([
+            LogSource(root: real, kind: .claude),
+            LogSource(root: link, kind: .claude),
+            LogSource(root: real.appendingPathComponent("."), kind: .claude),
+            LogSource(root: other, kind: .codex),
+        ])
+        #expect(unique.map(\.root.lastPathComponent) == [real.lastPathComponent, other.lastPathComponent])
+    }
+
     @Test func codexFileIsReReadAndSnapshotsStoredOnce() async throws {
         let dir = try tempDir()
         let day = dir.appendingPathComponent("2026/12/10")

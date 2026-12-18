@@ -66,7 +66,7 @@ final class AppModel: RefreshSink {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+            Task { @MainActor in await self?.refresh(manual: false) }
         }
     }
 
@@ -110,10 +110,11 @@ final class AppModel: RefreshSink {
         }
     }
 
-    func refresh() async {
+    /// `manual` (refresh button): also asks the keychain again for accounts whose access was denied.
+    func refresh(manual: Bool = true) async {
         guard let refresher, !isRefreshing else { return }
         isRefreshing = true
-        await refresher.refreshNow()
+        await refresher.refreshNow(manual: manual)
         isRefreshing = false
     }
 
