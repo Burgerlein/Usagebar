@@ -8,13 +8,15 @@ Antigravity).
 |---|---|
 | ![Popup](docs/images/popup.png) | ![Statistik](docs/images/statistik.png) |
 
-<sub>Bilder: freigegebenes Design-Mockup mit Beispielzahlen.</sub>
+<sub>Bilder: Vorschau-Modus der App (`--preview`) mit Beispieldaten.</sub>
 
 ## Was die App zeigt
 
 - **Menüleiste:** Dollar-Gegenwert von heute über alle Accounts.
-- **Popup:** pro Account ein Doppelring – außen das 5‑h‑Fenster, innen die Woche – mit Reset-Zeiten,
-  Summe „heute“ und „diese Woche“, Refresh-Button. Aktualisiert sich alle 5 Minuten.
+- **Popup:** eine Kachel pro Anbieter (Claude, Codex, Gemini · Antigravity) mit dem Dollar-Gegenwert von heute.
+  Jedes Abo bekommt einen Doppelring – außen das 5‑h‑Fenster, innen die Woche – plus Reset-Zeiten. Mehrere Abos
+  eines Anbieters (z. B. zwei Claude-Accounts) stehen gemeinsam in einer Kachel; Logins, die dasselbe Abo melden,
+  werden zusammengefasst. Dazu Summe „heute“ und „diese Woche“ und ein Refresh-Button; Aktualisierung alle 5 Minuten.
 - **Verlauf & Statistik:** 7 T / 14 T / 30 T / Gesamt – Gegenwert pro Tag bzw. Monat je Anbieter und
   Wochenlimit-Auslastung pro Account.
 - **Einstellungen:** Accounts umbenennen/hinzufügen, Preistabelle importieren, Autostart.
