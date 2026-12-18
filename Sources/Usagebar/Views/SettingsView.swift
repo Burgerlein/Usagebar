@@ -66,7 +66,7 @@ struct SettingsView: View {
     private func setLaunchAtLogin(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            launchError = nil
+            launchError = SMAppService.mainApp.status == .requiresApproval ? "Autostart wartet auf Freigabe." : nil
         } catch {
             launchError = "Autostart nicht änderbar: \(error.localizedDescription)."
         }

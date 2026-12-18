@@ -59,15 +59,15 @@ private func tempDir() throws -> URL {
         let custom = dir.appendingPathComponent("sub/prices.json")
         let table = try PriceStore.importFile(src, to: custom)
         #expect(table.asOf == "2027-01-01")
-        #expect(PriceStore.load(customURL: custom).asOf == "2027-01-01")
+        #expect(try PriceStore.load(customURL: custom).asOf == "2027-01-01")
     }
 
     @Test func loadFallsBackToBundledWhenMissingOrCorrupt() throws {
         let dir = try tempDir()
         let custom = dir.appendingPathComponent("prices.json")
         let bundled = try PriceTable.bundled()
-        #expect(PriceStore.load(customURL: custom).asOf == bundled.asOf)
+        #expect(try PriceStore.load(customURL: custom).asOf == bundled.asOf)
         try Data("garbage".utf8).write(to: custom)
-        #expect(PriceStore.load(customURL: custom).asOf == bundled.asOf)
+        #expect(try PriceStore.load(customURL: custom).asOf == bundled.asOf)
     }
 }

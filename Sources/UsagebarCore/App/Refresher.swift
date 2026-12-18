@@ -36,7 +36,7 @@ public actor Refresher {
     private let store: Store
     private let aggregator: Aggregator
     private let claude: any ClaudeLimitsFetching
-    private let accounts: [ClaudeAccount]
+    private var accounts: [ClaudeAccount]
     private let extraProviders: [any LimitProvider]
     private let now: @Sendable () -> Date
 
@@ -73,9 +73,15 @@ public actor Refresher {
         }
     }
 
-    public func stop() {
+    /// Replaces the account list (e.g. after a rename) for subsequent cycles.
+    public func setAccounts(_ accounts: [ClaudeAccount]) { self.accounts = accounts }
+
+    /// Cancels the loop, detaches the sink and waits for a cycle that is already running.
+    public func stop() async {
         loop?.cancel()
         loop = nil
+        sink = nil
+        if let inFlight { await inFlight.value }
     }
 
     // MARK: - Cycle

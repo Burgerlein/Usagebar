@@ -4,12 +4,15 @@ import Foundation
 
 private final class CountingIndexer: LogIndexing {
     private let counter = Counter()
+    private let done = Counter()
     let fail: Bool
     init(fail: Bool = false) { self.fail = fail }
     var runs: Int { counter.value }
+    var finished: Int { done.value }
     func run() async throws -> Int {
         counter.increment()
         try await Task.sleep(for: .milliseconds(100))
+        done.increment()
         if fail { throw ClaudeLimitsError.badResponse }
         return 0
     }
@@ -139,6 +142,19 @@ struct RefresherTests {
         #expect(states[0].snapshot == fresh)
     }
 
+    @Test @MainActor func stopWaitsForInFlightCycleAndSilencesSink() async throws {
+        let store = try Store(path: ":memory:")
+        let indexer = CountingIndexer()
+        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let sink = CapturingSink()
+        await r.start(sink: sink, interval: .seconds(3600))
+        while indexer.runs == 0 { await Task.yield() }   // cycle is now running (100 ms)
+        #expect(sink.updates.isEmpty)
+        await r.stop()                                   // must not return before the cycle ended
+        #expect(indexer.finished == 1)
+        #expect(sink.updates.isEmpty)
+    }
+
     @Test func concurrentRefreshesRunIndexerOnce() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()
@@ -158,7 +174,7 @@ extension Refresher {
         let sink = CapturingSink()
         start(sink: sink, interval: .seconds(3600))
         await refreshNow()
-        stop()
+        await stop()
         return await sink.updates.last ?? []
     }
 }

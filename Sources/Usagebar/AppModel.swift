@@ -34,6 +34,9 @@ final class AppModel: RefreshSink {
     @ObservationIgnored private var previewStats: [StatsRange: StatsSummary] = [:]
     @ObservationIgnored private var wakeObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var persistsSettings = false
+    /// Bumped on every reload; updates from refreshers of an older generation are dropped.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var reloadTask: Task<Void, Never>?
 
     static let settingsKey = "accountSettings"
     static let customPricesURL = FileManager.default.homeDirectoryForCurrentUser
@@ -48,7 +51,7 @@ final class AppModel: RefreshSink {
            let saved = try? JSONDecoder().decode(AccountSettings.self, from: data) {
             accountSettings = saved
         }
-        priceAsOf = PriceStore.load(customURL: Self.customPricesURL).asOf
+        priceAsOf = try? PriceStore.load(customURL: Self.customPricesURL).asOf
         reloadPipeline()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -75,6 +78,11 @@ final class AppModel: RefreshSink {
         }.value
     }
 
+    fileprivate func update(accounts: [AccountState], totals: Totals, at: Date, generation: Int) {
+        guard generation == self.generation else { return }
+        update(accounts: accounts, totals: totals, at: at)
+    }
+
     func update(accounts: [AccountState], totals: Totals, at: Date) {
         self.accounts = accounts
         self.totals = totals
@@ -88,41 +96,61 @@ final class AppModel: RefreshSink {
         isRefreshing = false
     }
 
-    /// Stops the running pipeline and builds a new one from the current settings and price table.
+    /// Stops the running pipeline (waiting for its in-flight cycle) and then builds a new one from the
+    /// current settings and price table. One task, so old and new never overlap on the database.
     func reloadPipeline() {
         guard persistsSettings else { return }
-        if let old = refresher { Task { await old.stop() } }
+        generation += 1
+        let generation = generation
+        let old = refresher
         refresher = nil
         aggregator = nil
         setupProblem = nil
-        do {
-            let discovered = ClaudeAccounts.discover(home: FileManager.default.homeDirectoryForCurrentUser)
-            discoveredAccounts = discovered
-            (refresher, aggregator) = try Self.makePipeline(
-                calendar: calendar, accounts: accountSettings.applying(to: discovered))
-        } catch {
-            setupProblem = "Start fehlgeschlagen: \(error.localizedDescription)"
+        reloadTask?.cancel()
+        reloadTask = Task { [weak self] in
+            if let old { await old.stop() }
+            guard let self, !Task.isCancelled, self.generation == generation else { return }
+            do {
+                let discovered = ClaudeAccounts.discover(home: FileManager.default.homeDirectoryForCurrentUser)
+                self.discoveredAccounts = discovered
+                let (refresher, aggregator) = try Self.makePipeline(
+                    calendar: self.calendar, accounts: self.accountSettings.applying(to: discovered))
+                self.refresher = refresher
+                self.aggregator = aggregator
+                await refresher.start(sink: GenerationSink(model: self, generation: generation),
+                                      interval: Self.refreshInterval)
+            } catch {
+                self.setupProblem = "Start fehlgeschlagen: \(error.localizedDescription)"
+            }
         }
-        guard let refresher else { return }
-        Task { await refresher.start(sink: self, interval: Self.refreshInterval) }
     }
 
+    /// Renames only relabel: no pipeline rebuild (a rebuild would hit the usage endpoint again).
     func rename(configDir: String, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { accountSettings.renames[configDir] = nil } else { accountSettings.renames[configDir] = trimmed }
-        settingsChanged()
+        persistSettings()
+        let claude = claudeAccounts
+        let names = Dictionary(uniqueKeysWithValues: claude.map { ($0.id, $0.name) })
+        accounts = accounts.map { state in
+            guard let n = names[state.account] else { return state }
+            return AccountState(account: state.account, name: n, snapshot: state.snapshot, problem: state.problem)
+        }
+        if let refresher { Task { await refresher.setAccounts(claude) } }
     }
 
     func addManualConfigDir(_ dir: String) {
         guard !claudeAccounts.contains(where: { $0.configDir == dir }) else { return }
         accountSettings.manualConfigDirs.append(dir)
-        settingsChanged()
+        persistSettings()
+        reloadPipeline()
     }
 
     func removeManualConfigDir(_ dir: String) {
         accountSettings.manualConfigDirs.removeAll { $0 == dir }
         accountSettings.renames[dir] = nil
-        settingsChanged()
+        persistSettings()
+        reloadPipeline()
     }
 
     /// Validates and stores a price table; throws (leaving the current one) on invalid JSON.
@@ -135,11 +163,9 @@ final class AppModel: RefreshSink {
         reloadPipeline()
     }
 
-    private func settingsChanged() {
-        if persistsSettings {
-            UserDefaults.standard.set(try? JSONEncoder().encode(accountSettings), forKey: Self.settingsKey)
-        }
-        reloadPipeline()
+    private func persistSettings() {
+        guard persistsSettings else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(accountSettings), forKey: Self.settingsKey)
     }
 
     private static func makePipeline(calendar: Calendar, accounts: [ClaudeAccount]) throws -> (Refresher, Aggregator) {
@@ -157,7 +183,7 @@ final class AppModel: RefreshSink {
         }
         sources.append(LogSource(root: home.appendingPathComponent(".codex/sessions"), kind: .codex))
 
-        let aggregator = Aggregator(store: store, prices: PriceStore.load(customURL: customPricesURL), calendar: calendar)
+        let aggregator = Aggregator(store: store, prices: try PriceStore.load(customURL: customPricesURL), calendar: calendar)
         let refresher = Refresher(
             indexer: LogIndexer(store: store, sources: sources),
             store: store,
@@ -167,5 +193,15 @@ final class AppModel: RefreshSink {
             extraProviders: []
         )
         return (refresher, aggregator)
+    }
+}
+
+/// Forwards refresher updates to the model only while its generation is current.
+@MainActor private final class GenerationSink: RefreshSink {
+    private weak var model: AppModel?
+    private let generation: Int
+    init(model: AppModel, generation: Int) { self.model = model; self.generation = generation }
+    func update(accounts: [AccountState], totals: Totals, at: Date) {
+        model?.update(accounts: accounts, totals: totals, at: at, generation: generation)
     }
 }

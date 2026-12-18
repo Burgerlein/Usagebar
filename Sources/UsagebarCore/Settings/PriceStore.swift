@@ -3,12 +3,12 @@ import Foundation
 /// The user-imported price table (if any) takes precedence over the bundled one.
 public enum PriceStore {
     /// Custom file if present and valid, else the bundled table.
-    public static func load(customURL: URL) -> PriceTable {
+    /// Throws only if the bundled table cannot be read (packaging problem).
+    public static func load(customURL: URL) throws -> PriceTable {
         if let data = try? Data(contentsOf: customURL), let table = try? PriceTable(json: data) {
             return table
         }
-        // The bundled resource ships with the app; a failure here is a packaging bug.
-        return try! PriceTable.bundled()
+        return try PriceTable.bundled()
     }
 
     /// Validates `source` before writing; on invalid JSON throws and leaves an existing custom file untouched.
