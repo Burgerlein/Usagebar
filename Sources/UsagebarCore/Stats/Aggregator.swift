@@ -154,10 +154,14 @@ public struct Aggregator: Sendable {
         }
     }
 
-    /// Hits = snapshots whose 5h window is at >= 100 %. Hits sharing a `resetsAt` count once; consecutive
-    /// hits without `resetsAt` (no non-hit snapshot in between) count once as well.
+    /// Reset times reported for the same 5h window jitter (sub-second up to minutes); within this tolerance
+    /// they are the same window.
+    static let resetTolerance: TimeInterval = 10 * 60
+
+    /// Hits = snapshots whose 5h window is at >= 100 %. Hits whose `resetsAt` lie within `resetTolerance`
+    /// count once; consecutive hits without `resetsAt` (no non-hit snapshot in between) count once as well.
     private func countFiveHourHits(_ snapshots: [LimitSnapshot]) -> Int {
-        var seen = Set<Date>()
+        var seen: [Date] = []
         var previousWasNil = false
         var count = 0
         for s in snapshots {
@@ -166,7 +170,10 @@ public struct Aggregator: Sendable {
                 continue
             }
             if let reset = w.resetsAt {
-                if seen.insert(reset).inserted { count += 1 }
+                if !seen.contains(where: { abs($0.timeIntervalSince(reset)) <= Self.resetTolerance }) {
+                    seen.append(reset)
+                    count += 1
+                }
                 previousWasNil = false
             } else {
                 if !previousWasNil { count += 1 }

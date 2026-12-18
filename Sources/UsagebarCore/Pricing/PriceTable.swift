@@ -34,14 +34,19 @@ public struct PriceTable: Sendable {
         self.models = file.models
     }
 
-    /// Exact match, otherwise the longest family prefix match.
+    /// Exact match, otherwise the longest key followed only by a date suffix (`-YYYYMMDD`).
+    /// A different version such as `claude-opus-5-6` is unpriced rather than priced as `claude-opus-5`.
     public func price(for model: String) -> ModelPrice? {
         if let exact = models[model] { return exact }
         var best: (key: String, price: ModelPrice)?
-        for (key, price) in models where model.hasPrefix(key) {
+        for (key, price) in models where model.hasPrefix(key) && Self.isDateSuffix(model.dropFirst(key.count)) {
             if best == nil || key.count > best!.key.count { best = (key, price) }
         }
         return best?.price
+    }
+
+    private static func isDateSuffix(_ rest: Substring) -> Bool {
+        rest.count == 9 && rest.first == "-" && rest.dropFirst().allSatisfy { $0.isASCII && $0.isNumber }
     }
 
     /// nil = unpriced. 1-hour cache writes cost 2× input (only Claude reports them).

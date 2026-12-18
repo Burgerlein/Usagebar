@@ -87,6 +87,16 @@ struct AggregatorTests {
         #expect(s.fiveHourHits == 2)
     }
 
+    @Test func fiveHourHitsWithJitteredResetCountOnce() throws {
+        let r = date(2026, 12, 18, 14)
+        let agg = try make(snapshots: [
+            snap(acct, date(2026, 12, 18, 10), five: 100, reset: r),
+            snap(acct, date(2026, 12, 18, 10, 5), five: 100, reset: r.addingTimeInterval(0.4)),
+            snap(acct, date(2026, 12, 18, 10, 10), five: 100, reset: r.addingTimeInterval(-300)),
+        ])
+        #expect(try agg.stats(.d7, now: date(2026, 12, 18, 17)).fiveHourHits == 1)
+    }
+
     @Test func nilResetHitsSeparatedByNonHitCountSeparately() throws {
         let agg = try make(snapshots: [
             snap(acct, date(2026, 12, 18, 9), five: 100),
