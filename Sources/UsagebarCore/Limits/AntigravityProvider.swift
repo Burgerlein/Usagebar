@@ -47,7 +47,9 @@ public struct AntigravityProvider: LimitProvider {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         request.setValue(daemon.token, forHTTPHeaderField: "x-codeium-csrf-token")
-        let (data, status) = try await send(request)
+        let data: Data, status: Int
+        do { (data, status) = try await send(request) }
+        catch is URLError { throw AntigravityError.notRunning }
         guard (200..<300).contains(status) else { throw AntigravityError.http(status) }
         return LimitSnapshot(account: account, takenAt: now, windows: try Self.parse(data, now: now), stale: false)
     }
@@ -100,12 +102,19 @@ public struct AntigravityProvider: LimitProvider {
         var seen = Set<Key>()
         var windows: [LimitWindow] = []
         for model in response.userStatus?.cascadeModelConfigData?.clientModelConfigs ?? [] {
-            guard let quota = model.quotaInfo, let fraction = quota.remainingFraction else { continue }
+            // proto3 JSON omits zero values: quotaInfo without remainingFraction means exhausted.
+            guard let quota = model.quotaInfo else { continue }
+            let fraction = quota.remainingFraction ?? 0
             let label = model.label ?? "Antigravity"
             let name = label.hasPrefix("Gemini") ? "Gemini" : label.contains("Claude") ? "Claude (Antigravity)" : label
             guard seen.insert(Key(name: name, fraction: fraction, reset: quota.resetTime ?? "")).inserted else { continue }
             let reset = quota.resetTime.flatMap(parseDate)
-            let minutes = (reset.map { $0.timeIntervalSince(now) <= 6 * 3600 } ?? false) ? 300 : 10080
+            // Window length is fixed per known group; only unknown labels fall back to reset distance.
+            let minutes = switch name {
+            case "Gemini": 10080
+            case "Claude (Antigravity)": 300
+            default: (reset.map { $0.timeIntervalSince(now) <= 6 * 3600 } ?? false) ? 300 : 10080
+            }
             windows.append(LimitWindow(name: name, minutes: minutes,
                                        usedPercent: min(100, max(0, (1 - fraction) * 100)), resetsAt: reset))
         }

@@ -28,12 +28,28 @@ struct AntigravityProviderTests {
 
     @Test func parsesGroupedWindows() throws {
         let windows = try AntigravityProvider.parse(fixture(), now: now)
-        #expect(windows.map(\.name) == ["Gemini", "Claude (Antigravity)"])
+        #expect(windows.map(\.name) == ["Gemini", "Claude (Antigravity)", "Exhausted Model (High)"])
         #expect(windows[0].minutes == 10080)
         #expect(abs(windows[0].usedPercent - 98.346135) < 1e-6)
         #expect(windows[0].resetsAt == ISO8601DateFormatter().date(from: "2026-12-20T14:19:34Z"))
         #expect(windows[1].minutes == 300)
         #expect(windows[1].usedPercent == 0)
+        // Missing remainingFraction (proto3 zero) = exhausted.
+        #expect(windows[2].usedPercent == 100)
+    }
+
+    @Test func geminiStaysWeeklyShortlyBeforeReset() throws {
+        let json = #"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[{"label":"Gemini 4 Neon (High)","quotaInfo":{"remainingFraction":0.2,"resetTime":"2026-12-18T10:00:00Z"}}]}}}"#
+        let windows = try AntigravityProvider.parse(Data(json.utf8), now: now) // reset 1 h 19 min away
+        #expect(windows.count == 1)
+        #expect(windows[0].minutes == 10080)
+    }
+
+    @Test func urlErrorMapsToNotRunning() async throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let dir = try daemonDir(files: ["cli_\(pid).json": daemonJSON(pid: pid)])
+        let provider = AntigravityProvider(daemonDirectory: dir, send: { _ in throw URLError(.cannotConnectToHost) })
+        await #expect(throws: AntigravityError.notRunning) { try await provider.fetch(now: now) }
     }
 
     @Test func notRunningWhenDirEmpty() async throws {
@@ -67,7 +83,7 @@ struct AntigravityProviderTests {
         #expect(request.value(forHTTPHeaderField: "Connect-Protocol-Version") == "1")
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
         #expect(snapshot.account == AccountID(provider: .gemini, key: "antigravity"))
-        #expect(snapshot.windows.count == 2)
+        #expect(snapshot.windows.count == 3)
         #expect(!snapshot.stale)
     }
 
