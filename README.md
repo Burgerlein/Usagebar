@@ -1,1 +1,69 @@
 # Usagebar
+
+Menüleisten-App für macOS, die zeigt, was deine KI-Abos heute **als API-Gegenwert** gekostet hätten – und wie nah
+jeder Account an seinem **5‑Stunden‑ und Wochenlimit** ist. Für mehrere Claude-Accounts, Codex und Gemini (über
+Antigravity).
+
+| Popup | Verlauf & Statistik |
+|---|---|
+| ![Popup](docs/images/popup.png) | ![Statistik](docs/images/statistik.png) |
+
+<sub>Bilder: freigegebenes Design-Mockup mit Beispielzahlen.</sub>
+
+## Was die App zeigt
+
+- **Menüleiste:** Dollar-Gegenwert von heute über alle Accounts.
+- **Popup:** pro Account ein Doppelring – außen das 5‑h‑Fenster, innen die Woche – mit Reset-Zeiten,
+  Summe „heute“ und „diese Woche“, Refresh-Button. Aktualisiert sich alle 5 Minuten.
+- **Verlauf & Statistik:** 7 T / 14 T / 30 T / Gesamt – Gegenwert pro Tag bzw. Monat je Anbieter und
+  Wochenlimit-Auslastung pro Account.
+- **Einstellungen:** Accounts umbenennen/hinzufügen, Preistabelle importieren, Autostart.
+
+## Woher die Daten kommen
+
+| Anbieter | Dollar-Gegenwert | Limits |
+|---|---|---|
+| Claude Code | Session-Logs `~/.claude/projects` (Token × Preistabelle) – alle Accounts zusammen | pro Account über den Login im Schlüsselbund (`/api/oauth/usage`) |
+| Codex | Session-Logs `~/.codex/sessions` | direkt aus den Logs (`rate_limits`) |
+| Gemini / Antigravity | – | lokaler Antigravity-CLI-Daemon (nur während `agy` läuft) |
+
+Claude-Accounts werden automatisch erkannt (`~/.claude` plus Paseo-Startskripte in `~/.claude-config/*.sh`).
+Weil Paseo die Logs der Accounts zusammenlegt, gibt es den Claude-Dollarwert nur als Summe („Claude gesamt“).
+
+**Datenschutz:** Die App liest nur. Sie schreibt nie in den Schlüsselbund, erneuert keine Logins und schickt
+nichts außer der Limit-Abfrage an Anthropic bzw. an den lokalen Antigravity-Prozess. Alles Weitere bleibt in
+`~/Library/Application Support/Usagebar/`.
+
+**Preise:** mitgelieferte Tabelle (`Sources/UsagebarCore/Pricing/prices.json`, Stand 2026‑12‑18), in den
+Einstellungen ersetzbar. Unbekannte Modelle zählen als „unbewertet“. Lange Kontexte mit Aufpreis sind nicht
+modelliert – die Werte sind eine Untergrenze.
+
+## Bauen und starten
+
+Voraussetzung: macOS 26, Xcode/Swift 6.4.
+
+```bash
+scripts/bundle.sh                       # baut Usagebar.app (Release, ad-hoc signiert)
+cp -R Usagebar.app /Applications/
+open /Applications/Usagebar.app
+```
+
+- Beim ersten Start fragt macOS pro Claude-Account nach Schlüsselbund-Zugriff → **Immer erlauben**
+  (nach jedem Neu-Build erneut, da ad-hoc signiert).
+- Der erste Start liest den kompletten Verlauf ein (~1 Minute); bis dahin stehen Dollar-Beträge auf „–“,
+  die Limits erscheinen sofort.
+- Vorschau mit Beispieldaten, ohne Schlüsselbund: `open Usagebar.app --args --preview`
+  (`--preview-stats` öffnet direkt die Statistik).
+
+## Tests
+
+```bash
+swift test
+```
+
+## Projektaufbau
+
+- `Sources/UsagebarCore` – Logik: Log-Parser, Preistabelle, SQLite-Speicher (GRDB), inkrementeller Indexer,
+  Limit-Clients, Aggregation, Refresher.
+- `Sources/Usagebar` – SwiftUI-App (`MenuBarExtra`, Swift Charts).
+- `docs/superpowers/` – Design-Dokument, Umsetzungsplan, Antigravity-Recherche.
