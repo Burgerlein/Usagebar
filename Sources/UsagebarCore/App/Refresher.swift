@@ -1,0 +1,158 @@
+import Foundation
+
+public struct AccountState: Sendable {
+    public let account: AccountID
+    public let name: String
+    public let snapshot: LimitSnapshot?
+    /// z. B. "Login abgelaufen – Claude einmal starten"
+    public let problem: String?
+    public init(account: AccountID, name: String, snapshot: LimitSnapshot?, problem: String?) {
+        self.account = account; self.name = name; self.snapshot = snapshot; self.problem = problem
+    }
+}
+
+@MainActor public protocol RefreshSink: AnyObject, Sendable {
+    func update(accounts: [AccountState], totals: Totals, at: Date)
+}
+
+public protocol LimitProvider: Sendable {
+    var account: AccountID { get }
+    var name: String { get }
+    func fetch(now: Date) async throws -> LimitSnapshot
+}
+
+public protocol LogIndexing: Sendable { func run() async throws -> Int }
+extension LogIndexer: LogIndexing {}
+
+public protocol ClaudeLimitsFetching: Sendable {
+    func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot
+}
+extension ClaudeLimitsClient: ClaudeLimitsFetching {}
+
+/// Runs one refresh cycle (index logs → fetch limits → store snapshots → push to sink),
+/// every `interval` and on demand. Concurrent `refreshNow()` calls share one in-flight cycle.
+public actor Refresher {
+    private let indexer: any LogIndexing
+    private let store: Store
+    private let aggregator: Aggregator
+    private let claude: any ClaudeLimitsFetching
+    private let accounts: [ClaudeAccount]
+    private let extraProviders: [any LimitProvider]
+    private let now: @Sendable () -> Date
+
+    private var sink: RefreshSink?
+    private var inFlight: Task<Void, Never>?
+    private var loop: Task<Void, Never>?
+
+    private static let codexID = AccountID(provider: .codex, key: "codex")
+
+    public init(indexer: any LogIndexing, store: Store, aggregator: Aggregator,
+                claude: any ClaudeLimitsFetching, accounts: [ClaudeAccount],
+                extraProviders: [any LimitProvider], now: @escaping @Sendable () -> Date = Date.init) {
+        self.indexer = indexer; self.store = store; self.aggregator = aggregator
+        self.claude = claude; self.accounts = accounts; self.extraProviders = extraProviders
+        self.now = now
+    }
+
+    public func refreshNow() async {
+        if let inFlight { return await inFlight.value }
+        let task = Task { await self.runCycle() }
+        inFlight = task
+        await task.value
+        inFlight = nil
+    }
+
+    public func start(sink: RefreshSink, interval: Duration = .seconds(300)) {
+        loop?.cancel()
+        self.sink = sink
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshNow()
+                try? await Task.sleep(for: interval)
+            }
+        }
+    }
+
+    public func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    // MARK: - Cycle
+
+    private func runCycle() async {
+        _ = try? await indexer.run()
+        let taken = now()
+        var states = await fetchClaude(taken)
+        states.append(codexState())
+        states.append(contentsOf: await fetchExtra(taken))
+        let totals = (try? aggregator.totals(now: taken))
+            ?? Totals(today: Money(), week: Money(), byProviderToday: [:])
+        if let sink { await sink.update(accounts: states, totals: totals, at: taken) }
+    }
+
+    private func fetchClaude(_ at: Date) async -> [AccountState] {
+        let claude = self.claude
+        let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
+            for (i, account) in accounts.enumerated() {
+                group.addTask { (i, await Result { try await claude.fetch(account, now: at) }) }
+            }
+            var out: [Int: Result<LimitSnapshot, any Error>] = [:]
+            for await (i, r) in group { out[i] = r }
+            return out
+        }
+        return accounts.enumerated().map { i, account in
+            state(account: account.id, name: account.name, result: results[i]!) { Self.claudeProblem($0) }
+        }
+    }
+
+    private func fetchExtra(_ at: Date) async -> [AccountState] {
+        let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
+            for (i, provider) in extraProviders.enumerated() {
+                group.addTask { (i, await Result { try await provider.fetch(now: at) }) }
+            }
+            var out: [Int: Result<LimitSnapshot, any Error>] = [:]
+            for await (i, r) in group { out[i] = r }
+            return out
+        }
+        return extraProviders.enumerated().map { i, provider in
+            state(account: provider.account, name: provider.name, result: results[i]!) { error in
+                (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
+        }
+    }
+
+    private func state(account: AccountID, name: String, result: Result<LimitSnapshot, any Error>,
+                       problem: (any Error) -> String) -> AccountState {
+        switch result {
+        case .success(let snapshot):
+            try? store.insert(snapshot)
+            return AccountState(account: account, name: name, snapshot: snapshot, problem: nil)
+        case .failure(let error):
+            let last = (try? store.latestSnapshot(account: account)) ?? nil
+            let stale = last.map { LimitSnapshot(account: $0.account, takenAt: $0.takenAt, windows: $0.windows, stale: true) }
+            return AccountState(account: account, name: name, snapshot: stale, problem: problem(error))
+        }
+    }
+
+    private func codexState() -> AccountState {
+        let snapshot = (try? store.latestSnapshot(account: Self.codexID)) ?? nil
+        return AccountState(account: Self.codexID, name: "Codex", snapshot: snapshot,
+                            problem: snapshot == nil ? "Noch keine Codex-Nutzung" : nil)
+    }
+
+    private static func claudeProblem(_ error: any Error) -> String {
+        switch error as? ClaudeLimitsError {
+        case .tokenExpired: "Login abgelaufen – Claude einmal starten"
+        case .noCredentials: "Nicht angemeldet"
+        case .http(429): "Abfrage gedrosselt"
+        default: "Abfrage fehlgeschlagen"
+        }
+    }
+}
+
+private extension Result where Failure == any Error {
+    init(_ body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
+    }
+}
