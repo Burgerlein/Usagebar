@@ -194,7 +194,7 @@ final class AppModel: RefreshSink {
             aggregator: aggregator,
             claude: ClaudeLimitsClient(credentials: KeychainCredentialReader(), home: home),
             accounts: accounts,
-            extraProviders: []
+            extraProviders: [AntigravityProvider()]
         )
         return (refresher, aggregator)
     }

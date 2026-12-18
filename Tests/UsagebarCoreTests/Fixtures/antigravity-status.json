@@ -1,0 +1,21 @@
+{
+  "userStatus": {
+    "name": "REDACTED",
+    "email": "redacted@example.invalid",
+    "planStatus": {"planInfo": {"planName": "Pro", "monthlyPromptCredits": 50000}, "availablePromptCredits": 500},
+    "userTier": {"id": "g1-pro-tier"},
+    "cascadeModelConfigData": {
+      "clientModelConfigs": [
+        {"label": "Gemini 4 Neon (High)", "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M532"},
+         "quotaInfo": {"remainingFraction": 0.01653865, "resetTime": "2026-12-20T14:19:34Z"}},
+        {"label": "Gemini 4 Carbon (Low)", "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M533"},
+         "quotaInfo": {"remainingFraction": 0.01653865, "resetTime": "2026-12-20T14:19:34Z"}},
+        {"label": "Claude Sonnet 5.5 (High)", "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M405"},
+         "quotaInfo": {"remainingFraction": 1, "resetTime": "2026-12-18T13:41:27Z"}},
+        {"label": "Claude Opus 5.5 (Low)", "modelOrAlias": {"model": "MODEL_PLACEHOLDER_M406"},
+         "quotaInfo": {"remainingFraction": 1, "resetTime": "2026-12-18T13:41:27Z"}},
+        {"label": "Some Model Without Quota", "unknownField": 42}
+      ]
+    }
+  }
+}

@@ -14,13 +14,21 @@ enum PreviewData {
             ], stale: stale)
             return AccountState(account: id, name: name, snapshot: snapshot, problem: problem)
         }
+        func geminiState() -> AccountState {
+            let id = AccountID(provider: .gemini, key: "antigravity")
+            return AccountState(account: id, name: "Gemini · Antigravity", snapshot: LimitSnapshot(
+                account: id, takenAt: now, windows: [
+                    LimitWindow(name: "Gemini", minutes: 10080, usedPercent: 98, resetsAt: h(53)),
+                    LimitWindow(name: "Claude (Antigravity)", minutes: 300, usedPercent: 0, resetsAt: h(5)),
+                ], stale: false), problem: nil)
+        }
         let accounts = [
             state(.claude, "/a", "Claude Arbeit", 84, 61, h(1.75), h(68)),
             state(.claude, "/b", "Claude Privat", 22, 35, h(3.5), h(150)),
             state(.claude, "/c", "Claude Config", 0, 12, nil, h(119), stale: true,
                   problem: "Login abgelaufen – Claude einmal starten"),
             state(.codex, "codex", "Codex", 2, 100, h(0.6), h(119.2)),
-            state(.gemini, "antigravity", "Gemini · Antigravity", 45, 18, h(3), nil),
+            geminiState(),
         ]
         let totals = Totals(
             today: Money(usd: 47.2, unpricedTokens: 1200),
