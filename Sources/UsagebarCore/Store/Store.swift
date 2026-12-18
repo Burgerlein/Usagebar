@@ -55,15 +55,20 @@ public final class Store: Sendable {
 
     // MARK: Events
 
-    public func insert(_ events: [UsageEvent]) throws {
+    /// Returns the number of rows actually inserted (already known IDs are ignored).
+    @discardableResult
+    public func insert(_ events: [UsageEvent]) throws -> Int {
         try db.write { db in
+            var inserted = 0
             for e in events {
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO usage_event (id, provider, model, ts, input, output, cache_write, cache_read)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [e.id, e.provider.rawValue, e.model, e.timestamp.timeIntervalSince1970,
                                      e.tokens.input, e.tokens.output, e.tokens.cacheWrite, e.tokens.cacheRead])
+                inserted += db.changesCount
             }
+            return inserted
         }
     }
 

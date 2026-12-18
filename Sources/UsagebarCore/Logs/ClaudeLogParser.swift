@@ -21,8 +21,10 @@ public enum ClaudeLogParser {
         let message: Message?
     }
 
+    private static let decoder = JSONDecoder()
+
     public static func parse(line: Data) -> UsageEvent? {
-        guard let decoded = try? JSONDecoder().decode(Line.self, from: line),
+        guard let decoded = try? decoder.decode(Line.self, from: line),
               decoded.type == "assistant",
               let message = decoded.message,
               let usage = message.usage,
