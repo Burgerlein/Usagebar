@@ -18,6 +18,6 @@ let package = Package(
             resources: [.process("Pricing/prices.json")]
         ),
         .executableTarget(name: "Usagebar", dependencies: ["UsagebarCore"]),
-        .testTarget(name: "UsagebarCoreTests", dependencies: ["UsagebarCore"]),
+        .testTarget(name: "UsagebarCoreTests", dependencies: ["UsagebarCore"], exclude: ["Fixtures"]),
     ]
 )
