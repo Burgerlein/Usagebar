@@ -29,6 +29,18 @@ public enum Formatting {
         return "\(weekdays[weekday - 1]) \(clock(date, calendar: calendar))"
     }
 
+    /// Weekly reset, prominent: `jetzt` when due, `in 40 Min.` under an hour, `in 5 Std.` under a day,
+    /// otherwise `21.12. 19:00`; `–` when unknown.
+    public static func weeklyReset(_ resetsAt: Date?, now: Date, calendar: Calendar) -> String {
+        guard let resetsAt else { return "–" }
+        let seconds = resetsAt.timeIntervalSince(now)
+        if seconds <= 0 { return "jetzt" }
+        if seconds < 3600 { return "in \(max(1, Int((seconds / 60).rounded(.up)))) Min." }
+        if seconds < 86_400 { return "in \(max(1, Int((seconds / 3600).rounded()))) Std." }
+        let c = calendar.dateComponents([.day, .month], from: resetsAt)
+        return String(format: "%02d.%02d. ", c.day!, c.month!) + clock(resetsAt, calendar: calendar)
+    }
+
     /// Tile color: Claude accounts in discovery order (2nd one lighter), otherwise the brand color.
     public static func tileColorHex(provider: Provider, claudeIndex: Int) -> String {
         switch provider {

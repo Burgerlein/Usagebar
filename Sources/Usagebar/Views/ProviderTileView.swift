@@ -18,6 +18,7 @@ struct ProviderTileView: View {
     private static let moneyHeight: CGFloat = 20
     private static let lineHeight: CGFloat = 16
     private static let problemHeight: CGFloat = 28
+    private static let weeklyHeight: CGFloat = 54
 
     /// Lines a tile needs: one member → 5h + week (Antigravity: one per quota group); several → one per member.
     static func lineCount(_ tile: ProviderTile) -> Int {
@@ -68,6 +69,9 @@ struct ProviderTileView: View {
             VStack(spacing: 2) { lines }
                 .frame(height: CGFloat(lineRows) * Self.lineHeight, alignment: .top)
                 .padding(.top, 4)
+            weeklyReset
+                .frame(height: Self.weeklyHeight, alignment: .top)
+                .padding(.top, 6)
             Text(problem)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.orange)
@@ -136,6 +140,58 @@ struct ProviderTileView: View {
         member.snapshot?.windows.first { $0.minutes == minutes }
     }
 
+    // MARK: Weekly reset
+
+    /// (label, reset of the weekly window) per member, or per quota group for Antigravity.
+    private var weeklyResets: [(label: String, resetsAt: Date?, stale: Bool)] {
+        if let member = single {
+            let stale = member.snapshot?.stale == true
+            let groups = QuotaGroup.groups(in: member.snapshot?.windows ?? [])
+            if tile.provider == .gemini, groups.count > 1 {
+                return groups.map { ($0.name, $0.week?.resetsAt, stale) }
+            }
+            if tile.provider == .gemini, let group = groups.first { return [(group.name, group.week?.resetsAt, stale)] }
+            return [("", window(member, Aggregator.weekMinutes)?.resetsAt, stale)]
+        }
+        return tile.members.map {
+            ($0.name, window($0, Aggregator.weekMinutes)?.resetsAt, $0.snapshot?.stale == true)
+        }
+    }
+
+    /// Big "Woche zurückgesetzt" row: one value per member / group, refreshed every minute.
+    private var weeklyReset: some View {
+        let items = weeklyResets
+        let labelled = items.count > 1
+        return VStack(spacing: 1) {
+            Text("Woche zurückgesetzt")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                HStack(alignment: .top, spacing: 6) {
+                    ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        VStack(spacing: 0) {
+                            Text(Formatting.weeklyReset(item.resetsAt, now: context.date, calendar: calendar))
+                                .font(.system(size: labelled ? (items.count > 2 ? 13 : 16) : 20, weight: .bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                            if labelled {
+                                Text(item.label)
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .opacity(item.stale ? 0.45 : 1)
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: Lines
 
     @ViewBuilder private var lines: some View {
@@ -147,7 +203,7 @@ struct ProviderTileView: View {
                     ForEach(groups, id: \.name) { group in groupLine(group) }
                 } else {
                     windowLine("5h", window(member, Aggregator.fiveHourMinutes), dotOpacity: 1)
-                    windowLine("Woche", window(member, Aggregator.weekMinutes), dotOpacity: 0.6)
+                    windowLine("Woche", window(member, Aggregator.weekMinutes), dotOpacity: 0.6, showReset: false)
                 }
             }
             .opacity(stale ? 0.45 : 0.85)
@@ -189,12 +245,13 @@ struct ProviderTileView: View {
         .minimumScaleFactor(0.85)
     }
 
-    private func windowLine(_ label: String, _ window: LimitWindow?, dotOpacity: Double) -> some View {
+    private func windowLine(_ label: String, _ window: LimitWindow?, dotOpacity: Double,
+                            showReset: Bool = true) -> some View {
         let percent = window.map { Formatting.percent($0.effectivePercent(now: now)) } ?? "–"
         let reset = Formatting.reset(window?.resetsAt, now: now, calendar: calendar)
         return HStack(spacing: 4) {
             Circle().fill(color(0).opacity(dotOpacity)).frame(width: 7, height: 7)
-            Text("\(label) \(percent) · \(Text("↻ \(reset)").fontWeight(.semibold))")
+            Text(showReset ? "\(label) \(percent) · \(Text("↻ \(reset)").fontWeight(.semibold))" : "\(label) \(percent)")
         }
         .font(.system(size: 11.5))
         .monospacedDigit()

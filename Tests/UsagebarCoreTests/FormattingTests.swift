@@ -51,6 +51,39 @@ struct FormattingTests {
         #expect(Formatting.reset(date(2026, 12, 19, 0, 1), now: now, calendar: Self.cal) == "Sa 00:01")
     }
 
+    // MARK: weekly reset
+
+    @Test func weeklyResetNilIsDash() {
+        #expect(Formatting.weeklyReset(nil, now: date(2026, 12, 18), calendar: Self.cal) == "–")
+    }
+
+    @Test func weeklyResetPastOrNowIsJetzt() {
+        let now = date(2026, 12, 18, 12)
+        #expect(Formatting.weeklyReset(now, now: now, calendar: Self.cal) == "jetzt")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(-60), now: now, calendar: Self.cal) == "jetzt")
+    }
+
+    @Test func weeklyResetUnderAnHourShowsMinutesRoundedUp() {
+        let now = date(2026, 12, 18, 12)
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(1), now: now, calendar: Self.cal) == "in 1 Min.")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(59 * 60), now: now, calendar: Self.cal) == "in 59 Min.")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(59 * 60 + 10), now: now, calendar: Self.cal) == "in 60 Min.")
+    }
+
+    @Test func weeklyResetUnderADayShowsHours() {
+        let now = date(2026, 12, 18, 12)
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(3600), now: now, calendar: Self.cal) == "in 1 Std.")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(5 * 3600 + 20 * 60), now: now, calendar: Self.cal) == "in 5 Std.")
+        #expect(Formatting.weeklyReset(now.addingTimeInterval(23 * 3600 + 10 * 60), now: now, calendar: Self.cal) == "in 23 Std.")
+    }
+
+    @Test func weeklyResetFromADayShowsDateAndTime() {
+        let now = date(2026, 12, 18, 19)
+        #expect(Formatting.weeklyReset(date(2026, 12, 19, 19), now: now, calendar: Self.cal) == "19.12. 19:00")
+        #expect(Formatting.weeklyReset(date(2026, 12, 21, 9, 5), now: now, calendar: Self.cal) == "21.12. 09:05")
+        #expect(Formatting.weeklyReset(date(2027, 1, 3, 7), now: now, calendar: Self.cal) == "03.01. 07:00")
+    }
+
     @Test func resetNilIsDash() {
         #expect(Formatting.reset(nil, now: date(2026, 12, 18), calendar: Self.cal) == "–")
     }

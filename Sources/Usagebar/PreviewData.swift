@@ -28,8 +28,8 @@ enum PreviewData {
         let accounts = [
             state(.claude, "/a", "Arbeit", 84, 61, h(1.75), h(68)),
             state(.claude, "/b", "privat", 22, 35, h(3.5), h(150), stale: true),
-            state(.codex, "codex-managed", "Privat - Codex", 43, 8, h(0.6), h(119.2)),
-            state(.codex, "codex", "me@example.com", 43, 8, h(0.6), h(119.2)),
+            state(.codex, "codex-managed", "Privat - Codex", 43, 8, h(0.6), h(9.5)),
+            state(.codex, "codex", "me@example.com", 43, 8, h(0.6), h(9.5)),
             geminiState(),
         ]
         let totals = Totals(
