@@ -34,7 +34,7 @@ struct PopoverView: View {
             }
             tileGrid
             if model.accounts.contains(where: { $0.account.provider == .claude }) {
-                Text("Claude gesamt \(Formatting.money(model.totals.byProviderToday[.claude]?.usd ?? 0))")
+                Text("Claude gesamt \(model.moneyText(model.totals.byProviderToday[.claude]?.usd ?? 0))")
                     .font(.system(size: 13, weight: .semibold))
                     .monospacedDigit()
                     .frame(maxWidth: .infinity)
@@ -57,13 +57,13 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 14) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(Formatting.money(model.totals.today.usd))
+                        Text(model.moneyText(model.totals.today.usd))
                             .font(.system(size: 28, weight: .bold))
                             .monospacedDigit()
                         Text("heute").font(.system(size: 12, weight: .medium)).opacity(0.65)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(Formatting.money(model.totals.week.usd))
+                        Text(model.moneyText(model.totals.week.usd))
                             .font(.system(size: 15, weight: .semibold))
                             .monospacedDigit()
                         Text("diese Woche").font(.system(size: 12, weight: .medium)).opacity(0.65)
@@ -73,12 +73,14 @@ struct PopoverView: View {
                     .glassEffect(.regular, in: .capsule)
                 }
                 .lineLimit(1)
-                if model.totals.today.unpricedTokens > 0 {
+                if !model.totalsReady {
+                    Text("Verlauf wird eingelesen…").font(.system(size: 11)).opacity(0.65)
+                } else if model.totals.today.unpricedTokens > 0 {
                     Text("+ unbewertete Nutzung").font(.system(size: 11)).opacity(0.65)
                 }
             }
             Spacer()
-            RefreshButton(spinning: model.isRefreshing) {
+            RefreshButton(spinning: model.isBusy) {
                 Task { await model.refresh() }
             }
         }
@@ -109,8 +111,8 @@ struct PopoverView: View {
         let claudeIndex = model.accounts[..<index].filter { $0.account.provider == .claude }.count
         let dollars: String? = switch provider {
         case .claude: nil
-        case .codex: Formatting.money(model.totals.byProviderToday[.codex]?.usd ?? 0)
-        case .gemini: model.totals.byProviderToday[.gemini].map { Formatting.money($0.usd) } ?? "–"
+        case .codex: model.moneyText(model.totals.byProviderToday[.codex]?.usd ?? 0)
+        case .gemini: model.totals.byProviderToday[.gemini].map { model.moneyText($0.usd) } ?? "–"
         }
         return AccountTile(state: state,
                            color: Color(hex: Formatting.tileColorHex(provider: provider, claudeIndex: claudeIndex)),

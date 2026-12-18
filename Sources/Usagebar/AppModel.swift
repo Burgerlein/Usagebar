@@ -10,7 +10,12 @@ final class AppModel: RefreshSink {
     private(set) var accounts: [AccountState] = []
     private(set) var totals = Totals(today: Money(), week: Money(), byProviderToday: [:])
     private(set) var lastUpdate: Date?
+    /// A manual refresh is running.
     private(set) var isRefreshing = false
+    /// A refresher cycle (automatic or manual) is running.
+    private(set) var isCycleRunning = false
+    /// False until the first totals computed after a completed log index arrived (first launch: ~1 min).
+    private(set) var totalsReady = false
     /// Set when the pipeline could not be built (e.g. the database is not writable).
     private(set) var setupProblem: String?
     /// Renames and manual config dirs; persisted in UserDefaults (live app only).
@@ -42,6 +47,11 @@ final class AppModel: RefreshSink {
     static let customPricesURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Usagebar/prices.json")
 
+    var isBusy: Bool { isRefreshing || isCycleRunning }
+
+    /// Dollar text for a total; "–" while the first log index has not completed yet.
+    func moneyText(_ usd: Double) -> String { totalsReady ? Formatting.money(usd) : "–" }
+
     var nextUpdate: Date? { lastUpdate.map { $0.addingTimeInterval(TimeInterval(Self.refreshInterval.components.seconds)) } }
 
     /// Live app: builds the pipeline and starts the 5-minute loop.
@@ -66,7 +76,7 @@ final class AppModel: RefreshSink {
         discoveredAccounts = accounts.filter { $0.account.provider == .claude }
             .map { ClaudeAccount(configDir: $0.account.key, name: $0.name) }
         priceAsOf = (try? PriceTable.bundled())?.asOf
-        update(accounts: accounts, totals: totals, at: at)
+        update(accounts: accounts, totals: totals, at: at, isIndexing: false)
     }
 
     /// Statistics for the stats view; `nil` when the store cannot be queried ("Keine Daten").
@@ -78,15 +88,26 @@ final class AppModel: RefreshSink {
         }.value
     }
 
-    fileprivate func update(accounts: [AccountState], totals: Totals, at: Date, generation: Int) {
+    fileprivate func cycleStarted(generation: Int) {
         guard generation == self.generation else { return }
-        update(accounts: accounts, totals: totals, at: at)
+        cycleStarted()
     }
 
-    func update(accounts: [AccountState], totals: Totals, at: Date) {
+    fileprivate func update(accounts: [AccountState], totals: Totals, at: Date, isIndexing: Bool, generation: Int) {
+        guard generation == self.generation else { return }
+        update(accounts: accounts, totals: totals, at: at, isIndexing: isIndexing)
+    }
+
+    func cycleStarted() { isCycleRunning = true }
+
+    func update(accounts: [AccountState], totals: Totals, at: Date, isIndexing: Bool) {
         self.accounts = accounts
         self.totals = totals
         self.lastUpdate = at
+        if !isIndexing {
+            totalsReady = true
+            isCycleRunning = false
+        }
     }
 
     func refresh() async {
@@ -103,6 +124,7 @@ final class AppModel: RefreshSink {
         generation += 1
         let generation = generation
         setupProblem = nil
+        isCycleRunning = false  // the old refresher's cycle can no longer report its end
         let previous = reloadTask
         previous?.cancel()
         reloadTask = Task { [weak self] in
@@ -205,7 +227,8 @@ final class AppModel: RefreshSink {
     private weak var model: AppModel?
     private let generation: Int
     init(model: AppModel, generation: Int) { self.model = model; self.generation = generation }
-    func update(accounts: [AccountState], totals: Totals, at: Date) {
-        model?.update(accounts: accounts, totals: totals, at: at, generation: generation)
+    func cycleStarted() { model?.cycleStarted(generation: generation) }
+    func update(accounts: [AccountState], totals: Totals, at: Date, isIndexing: Bool) {
+        model?.update(accounts: accounts, totals: totals, at: at, isIndexing: isIndexing, generation: generation)
     }
 }

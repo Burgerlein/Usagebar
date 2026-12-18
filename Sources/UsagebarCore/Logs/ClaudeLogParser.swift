@@ -26,9 +26,12 @@ public enum ClaudeLogParser {
     }
 
     private static let decoder = JSONDecoder()
+    private static let usageKey = Array(#""usage""#.utf8)
 
     public static func parse(line: Data) -> UsageEvent? {
-        guard let decoded = try? decoder.decode(Line.self, from: line),
+        // Most lines (user turns, tool results) carry no usage; skip them before the expensive JSON decode.
+        guard mentionsUsage(line),
+              let decoded = try? decoder.decode(Line.self, from: line),
               decoded.type == "assistant",
               let message = decoded.message,
               let usage = message.usage,
@@ -54,6 +57,15 @@ public enum ClaudeLogParser {
                 cacheWrite1h: cacheWrite1h
             )
         )
+    }
+
+    static func mentionsUsage(_ line: Data) -> Bool {
+        guard line.count >= usageKey.count else { return false }
+        return line.withUnsafeBytes { haystack in
+            usageKey.withUnsafeBytes { needle in
+                memmem(haystack.baseAddress, haystack.count, needle.baseAddress, needle.count) != nil
+            }
+        }
     }
 
     private static func parseDate(_ string: String) -> Date? {

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import SQLite3
 @testable import UsagebarCore
 
 private final class CountingIndexer: LogIndexing {
@@ -41,11 +42,26 @@ private struct FakeProvider: LimitProvider {
 
 private struct Described: LocalizedError { var errorDescription: String? { "kaputt" } }
 
+/// Inserts one priced event into the store while "indexing".
+private struct InsertingIndexer: LogIndexing {
+    let store: Store
+    let event: UsageEvent
+    func run() async throws -> Int { try store.insert([event]) }
+}
+
 @MainActor private final class CapturingSink: RefreshSink {
     var updates: [[AccountState]] = []
     var totals: [Totals] = []
-    func update(accounts: [AccountState], totals: Totals, at: Date) {
-        updates.append(accounts); self.totals.append(totals)
+    var indexingFlags: [Bool] = []
+    var cyclesStarted = 0
+    /// Number of updates already received when each cycle started.
+    var updatesAtCycleStart: [Int] = []
+    func cycleStarted() {
+        cyclesStarted += 1
+        updatesAtCycleStart.append(updates.count)
+    }
+    func update(accounts: [AccountState], totals: Totals, at: Date, isIndexing: Bool) {
+        updates.append(accounts); self.totals.append(totals); indexingFlags.append(isIndexing)
     }
 }
 
@@ -148,11 +164,54 @@ struct RefresherTests {
         let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
         let sink = CapturingSink()
         await r.start(sink: sink, interval: .seconds(3600))
-        while indexer.runs == 0 { await Task.yield() }   // cycle is now running (100 ms)
-        #expect(sink.updates.isEmpty)
+        while indexer.runs == 0 { await Task.yield() }   // cycle is now indexing (100 ms)
+        #expect(sink.indexingFlags == [true])            // limits were pushed before indexing
         await r.stop()                                   // must not return before the cycle ended
         #expect(indexer.finished == 1)
-        #expect(sink.updates.isEmpty)
+        #expect(sink.indexingFlags == [true])            // no post-index update after stop
+    }
+
+    @Test @MainActor func limitsArePushedBeforeIndexingThenTotalsAfter() async throws {
+        let store = try Store(path: ":memory:")
+        let fresh = snap(a.id, at: 9)
+        let event = UsageEvent(id: "e", provider: .claude, model: "claude-opus-5-5",
+                               timestamp: Self.now.addingTimeInterval(-60),
+                               tokens: TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0))
+        let r = make(store: store, indexer: InsertingIndexer(store: store, event: event),
+                     claude: FakeClaude(results: ["/a": .success(fresh)]), accounts: [a])
+        let sink = CapturingSink()
+        await r.start(sink: sink, interval: .seconds(3600))
+        await r.refreshNow()
+        await r.stop()
+        #expect(sink.cyclesStarted == 1)
+        #expect(sink.updatesAtCycleStart == [0])
+        #expect(sink.indexingFlags == [true, false])
+        #expect(sink.updates.map { $0.first?.snapshot } == [fresh, fresh])
+        #expect(sink.totals.map(\.today.usd) == [0, 4])
+    }
+
+    @Test @MainActor func totalsErrorKeepsPreviousTotals() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usagebar-refresher-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("db.sqlite").path
+        let store = try Store(path: path)
+        try store.insert([UsageEvent(id: "e", provider: .claude, model: "claude-opus-5-5",
+                                     timestamp: Self.now.addingTimeInterval(-60),
+                                     tokens: TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0))])
+        let r = make(store: store, indexer: CountingIndexer(), claude: FakeClaude(results: [:]), accounts: [])
+        let sink = CapturingSink()
+        await r.start(sink: sink, interval: .seconds(3600))
+        await r.refreshNow()
+        // Break the store behind the refresher's back: totals queries now throw.
+        var raw: OpaquePointer?
+        #expect(sqlite3_open(path, &raw) == SQLITE_OK)
+        #expect(sqlite3_exec(raw, "DROP TABLE usage_event", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(raw)
+        await r.refreshNow()
+        await r.stop()
+        #expect(sink.totals.count == 4)
+        #expect(sink.totals.map(\.today.usd) == [4, 4, 4, 4])
     }
 
     @Test @MainActor func refreshNowAfterStopRunsNoCycle() async throws {

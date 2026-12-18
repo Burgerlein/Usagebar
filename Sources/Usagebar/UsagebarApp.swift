@@ -24,7 +24,7 @@ struct UsagebarApp: App {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "circle")
-                Text(Formatting.money(model.totals.today.usd))
+                Text(model.moneyText(model.totals.today.usd))
             }
         }
         .menuBarExtraStyle(.window)

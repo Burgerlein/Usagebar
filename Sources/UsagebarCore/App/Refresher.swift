@@ -12,7 +12,11 @@ public struct AccountState: Sendable {
 }
 
 @MainActor public protocol RefreshSink: AnyObject, Sendable {
-    func update(accounts: [AccountState], totals: Totals, at: Date)
+    /// A refresh cycle (automatic or manual) has started.
+    func cycleStarted()
+    /// Pushed twice per cycle: first with `isIndexing == true` right after the limits were fetched (totals as
+    /// stored before this cycle's log index), then with `isIndexing == false` once the index has run.
+    func update(accounts: [AccountState], totals: Totals, at: Date, isIndexing: Bool)
 }
 
 public protocol LimitProvider: Sendable {
@@ -29,8 +33,9 @@ public protocol ClaudeLimitsFetching: Sendable {
 }
 extension ClaudeLimitsClient: ClaudeLimitsFetching {}
 
-/// Runs one refresh cycle (index logs → fetch limits → store snapshots → push to sink),
-/// every `interval` and on demand. Concurrent `refreshNow()` calls share one in-flight cycle.
+/// Runs one refresh cycle (fetch limits → store snapshots → push → index logs → push again),
+/// every `interval` and on demand. Limits are pushed before indexing so a long first index (~1 min)
+/// does not leave the popover empty. Concurrent `refreshNow()` calls share one in-flight cycle.
 public actor Refresher {
     private let indexer: any LogIndexing
     private let store: Store
@@ -45,6 +50,8 @@ public actor Refresher {
     private var loop: Task<Void, Never>?
     /// Terminal: once stopped, a refresher neither starts nor runs cycles again.
     private var stopped = false
+    /// Last successfully computed totals; reused when a totals query fails.
+    private var lastTotals: Totals?
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
 
@@ -94,14 +101,20 @@ public actor Refresher {
     // MARK: - Cycle
 
     private func runCycle() async {
-        _ = try? await indexer.run()
+        if let sink { await sink.cycleStarted() }
         let taken = now()
-        var states = await fetchClaude(taken)
-        states.append(codexState())
-        states.append(contentsOf: await fetchExtra(taken))
-        let totals = (try? aggregator.totals(now: taken))
-            ?? Totals(today: Money(), week: Money(), byProviderToday: [:])
-        if let sink { await sink.update(accounts: states, totals: totals, at: taken) }
+        let claudeStates = await fetchClaude(taken)
+        let extraStates = await fetchExtra(taken)
+        await push(claudeStates + [codexState()] + extraStates, at: taken, isIndexing: true)
+        _ = try? await indexer.run()
+        // Codex limits come from its logs, so its state is re-read after indexing.
+        await push(claudeStates + [codexState()] + extraStates, at: now(), isIndexing: false)
+    }
+
+    private func push(_ states: [AccountState], at: Date, isIndexing: Bool) async {
+        if let totals = try? aggregator.totals(now: at) { lastTotals = totals }
+        let totals = lastTotals ?? Totals(today: Money(), week: Money(), byProviderToday: [:])
+        if let sink { await sink.update(accounts: states, totals: totals, at: at, isIndexing: isIndexing) }
     }
 
     private func fetchClaude(_ at: Date) async -> [AccountState] {

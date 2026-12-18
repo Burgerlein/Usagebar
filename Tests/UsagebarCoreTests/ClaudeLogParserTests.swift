@@ -53,4 +53,11 @@ struct ClaudeLogParserTests {
         #expect(event.tokens.cacheWrite == 0)
         #expect(event.tokens.cacheWrite1h == 30)
     }
+
+    @Test func usagePreFilterMatchesOnlyTheQuotedKey() throws {
+        #expect(ClaudeLogParser.mentionsUsage(Data(#"{"a":1,"usage":{}}"#.utf8)))
+        #expect(!ClaudeLogParser.mentionsUsage(Data(#"{"text":"usage stats"}"#.utf8)))
+        #expect(!ClaudeLogParser.mentionsUsage(Data()))
+        #expect(try ClaudeLogParser.mentionsUsage(fixtureLines()[1]))
+    }
 }
