@@ -1,5 +1,7 @@
 #!/bin/bash
-# Builds Usagebar.app (release, ad-hoc signed) in the package root.
+# Builds Usagebar.app (release) in the package root.
+# Signed with $USAGEBAR_SIGN_IDENTITY if set (stable identity: macOS keeps approvals such as autostart across
+# rebuilds), else ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,5 +35,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep -s - "$APP"
+if [ -n "${USAGEBAR_SIGN_IDENTITY:-}" ]; then
+    codesign --force --deep --options runtime --timestamp=none -s "$USAGEBAR_SIGN_IDENTITY" "$APP"
+else
+    codesign --force --deep -s - "$APP"
+    echo "Ad-hoc signed. Set USAGEBAR_SIGN_IDENTITY (see 'security find-identity -v -p codesigning') for a stable signature."
+fi
 echo "Built $APP"
