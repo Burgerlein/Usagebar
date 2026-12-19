@@ -216,10 +216,11 @@ public actor Refresher {
         }
     }
 
-    /// ZeroSub and Claude Code readings repeat across cycles; store each one once.
+    /// ZeroSub and Claude Code readings repeat across cycles; store each one once, and only if it is newer than
+    /// what is stored (an older reading would otherwise be re-inserted every cycle).
     private func insertIfNew(_ snapshot: LimitSnapshot) {
         let last = (try? store.latestSnapshot(account: snapshot.account)) ?? nil
-        if last?.takenAt != snapshot.takenAt { try? store.insert(snapshot) }
+        if last.map({ snapshot.takenAt > $0.takenAt }) ?? true { try? store.insert(snapshot) }
     }
 
     /// Main Codex account (limits from its logs or a newer ZeroSub reading), then further Codex logins from ZeroSub.

@@ -209,6 +209,15 @@ struct RefresherTests {
         #expect(cache.reads == 4)
     }
 
+    @Test func readingOlderThanStoredSnapshotIsNotStoredAgain() async throws {
+        let store = try Store(path: ":memory:")
+        try store.insert(snap(a.id, at: Self.now.timeIntervalSince1970 - 60))
+        let r = make(store: store, cache: FakeCache(["/a": cached(age: 3600)]), accounts: [a])
+        await r.refreshNow()
+        await r.refreshNow()
+        #expect(try store.snapshots(account: a.id, from: .distantPast, to: .distantFuture).count == 1)
+    }
+
     @Test func codexPrefersNewerZeroSubReadingAndUsesLabel() async throws {
         let store = try Store(path: ":memory:")
         let codexID = AccountID(provider: .codex, key: "codex")
