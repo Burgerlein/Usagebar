@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 public struct ClaudeAccount: Hashable, Codable, Sendable {
     public let configDir: String
@@ -9,8 +8,6 @@ public struct ClaudeAccount: Hashable, Codable, Sendable {
 }
 
 public enum ClaudeAccounts {
-    private static let standardService = "Claude Code-credentials"
-
     /// `~/.claude` as "Standard" plus every `~/.claude-config/*.sh` that exports `CLAUDE_CONFIG_DIR`.
     public static func discover(home: URL) -> [ClaudeAccount] {
         let standardDir = home.appendingPathComponent(".claude").path
@@ -38,14 +35,6 @@ public enum ClaudeAccounts {
             accounts.append(ClaudeAccount(configDir: dir, name: names[dir]!))
         }
         return accounts
-    }
-
-    /// `"Claude Code-credentials"` for `~/.claude`, else suffixed with the first 8 hex chars of sha256(configDir).
-    public static func keychainService(configDir: String, home: URL) -> String {
-        if configDir == home.appendingPathComponent(".claude").path { return standardService }
-        let digest = SHA256.hash(data: Data(configDir.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        return standardService + "-" + hex.prefix(8)
     }
 
     private static func isSlug(_ name: String, of dir: String) -> Bool {

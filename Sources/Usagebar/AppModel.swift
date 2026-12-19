@@ -70,7 +70,7 @@ final class AppModel: RefreshSink {
         }
     }
 
-    /// Fixed data, no refresher (no keychain, no logs).
+    /// Fixed data, no refresher (no logs).
     init(preview accounts: [AccountState], totals: Totals, at: Date, stats: [StatsRange: StatsSummary]) {
         previewStats = stats
         discoveredAccounts = accounts.filter { $0.account.provider == .claude }
@@ -110,7 +110,7 @@ final class AppModel: RefreshSink {
         }
     }
 
-    /// `manual` (refresh button): also asks the keychain again for accounts whose access was denied.
+    /// `manual` (refresh button): self-throttling providers (agy) fetch anyway.
     func refresh(manual: Bool = true) async {
         guard let refresher, !isRefreshing else { return }
         isRefreshing = true
@@ -155,7 +155,7 @@ final class AppModel: RefreshSink {
         }
     }
 
-    /// Renames only relabel: no pipeline rebuild (a rebuild would hit the usage endpoint again).
+    /// Renames only relabel: no pipeline rebuild needed.
     func rename(configDir: String, to name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { accountSettings.renames[configDir] = nil } else { accountSettings.renames[configDir] = trimmed }
@@ -227,7 +227,7 @@ final class AppModel: RefreshSink {
             indexer: LogIndexer(store: store, sources: sources),
             store: store,
             aggregator: aggregator,
-            claude: ClaudeLimitsClient(credentials: KeychainCredentialReader(), home: home),
+            claudeCache: ClaudeCachedUsageReader(home: home),
             accounts: accounts,
             extraProviders: [AntigravityProvider()],
             zeroSub: { ZeroSubUsageReader().read() }

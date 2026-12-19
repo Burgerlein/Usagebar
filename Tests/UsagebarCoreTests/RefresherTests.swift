@@ -14,7 +14,7 @@ private final class CountingIndexer: LogIndexing {
         counter.increment()
         try await Task.sleep(for: .milliseconds(100))
         done.increment()
-        if fail { throw ClaudeLimitsError.badResponse }
+        if fail { throw Described() }
         return 0
     }
 }
@@ -26,28 +26,16 @@ private final class Counter: @unchecked Sendable {
     func increment() { lock.withLock { n += 1 } }
 }
 
-private struct FakeClaude: ClaudeLimitsFetching {
-    let results: [String: Result<LimitSnapshot, ClaudeLimitsError>]
-    func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot {
-        try results[account.configDir]!.get()
-    }
-}
-
-/// Counts fetches per account; `denied` accounts throw `.keychainDenied`.
-private final class DenyingClaude: ClaudeLimitsFetching, @unchecked Sendable {
+/// Claude Code cache per config dir; counts reads.
+private final class FakeCache: ClaudeCachedUsageReading, @unchecked Sendable {
     private let lock = NSLock()
-    private var calls: [String: Int] = [:]
-    private var deniedDirs: Set<String>
-    init(denied: Set<String>) { deniedDirs = denied }
-    func calls(_ dir: String) -> Int { lock.withLock { calls[dir, default: 0] } }
-    func allow(_ dir: String) { lock.withLock { _ = deniedDirs.remove(dir) } }
-    func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot {
-        let denied = lock.withLock {
-            calls[account.configDir, default: 0] += 1
-            return deniedDirs.contains(account.configDir)
-        }
-        if denied { throw ClaudeLimitsError.keychainDenied }
-        return LimitSnapshot(account: account.id, takenAt: now, windows: [], stale: false)
+    private let usage: [String: ClaudeCachedUsage]
+    private var count = 0
+    init(_ usage: [String: ClaudeCachedUsage] = [:]) { self.usage = usage }
+    var reads: Int { lock.withLock { count } }
+    func read(_ account: ClaudeAccount) -> ClaudeCachedUsage? {
+        lock.withLock { count += 1 }
+        return usage[account.configDir]
     }
 }
 
@@ -116,11 +104,24 @@ struct RefresherTests {
     }
 
     private func make(store: Store, indexer: any LogIndexing = CountingIndexer(),
-                      claude: any ClaudeLimitsFetching, accounts: [ClaudeAccount],
+                      cache: any ClaudeCachedUsageReading = FakeCache(), accounts: [ClaudeAccount],
                       extra: [any LimitProvider] = [], zeroSub: ZeroSubData = ZeroSubData()) -> Refresher {
         Refresher(indexer: indexer, store: store,
                   aggregator: Aggregator(store: store, prices: (try? PriceTable.bundled()) ?? Self.prices, calendar: Calendar(identifier: .gregorian)),
-                  claude: claude, accounts: accounts, extraProviders: extra, zeroSub: { zeroSub }, now: { Self.now })
+                  claudeCache: cache, accounts: accounts, extraProviders: extra, zeroSub: { zeroSub },
+                  now: { Self.now }, calendar: Self.utc)
+    }
+
+    /// `now` is 1970-01-12 13:46:40 in this calendar.
+    static let utc: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }()
+
+    private func cached(age: TimeInterval, pct: Double = 44) -> ClaudeCachedUsage {
+        ClaudeCachedUsage(fetchedAt: Self.now.addingTimeInterval(-age),
+                          windows: [LimitWindow(name: "5h", minutes: 300, usedPercent: pct, resetsAt: nil)])
     }
 
     private func zs(_ account: AccountID, label: String = "ZS", managed: Bool = false, home: String? = nil,
@@ -132,16 +133,12 @@ struct RefresherTests {
         return ZeroSubAccount(account: account, label: label, home: home, managed: managed, reading: reading)
     }
 
-    // MARK: ZeroSub
+    // MARK: Claude limits (ZeroSub, Claude Code cache)
 
-    @Test func freshZeroSubReadingReplacesKeychainAndNetwork() async throws {
+    @Test func freshZeroSubReadingIsUsedAndStored() async throws {
         let store = try Store(path: ":memory:")
-        let claude = DenyingClaude(denied: [])
         let data = ZeroSubData(accounts: [zs(a.id, age: 120)])
-        let r = make(store: store, claude: claude, accounts: [a, b], zeroSub: data)
-        let states = await r.collectStates()
-        #expect(claude.calls("/a") == 0)
-        #expect(claude.calls("/b") == 1)
+        let states = await make(store: store, accounts: [a], zeroSub: data).collectStates()
         let expected = LimitSnapshot(account: a.id, takenAt: Self.now.addingTimeInterval(-120),
                                      windows: [LimitWindow(name: "5h", minutes: 300, usedPercent: 33, resetsAt: nil)],
                                      stale: false)
@@ -151,23 +148,65 @@ struct RefresherTests {
         #expect(try store.latestSnapshot(account: a.id) == expected)
     }
 
-    @Test func oldOrFailedZeroSubReadingFallsBackToClient() async throws {
+    @Test func oldZeroSubReadingIsUsedButMarkedStale() async throws {
         let store = try Store(path: ":memory:")
-        let claude = DenyingClaude(denied: [])
-        let data = ZeroSubData(accounts: [zs(a.id, age: 11 * 60), zs(b.id, age: 30, error: "HTTP 429")])
-        let r = make(store: store, claude: claude, accounts: [a, b], zeroSub: data)
-        _ = await r.collectStates()
-        #expect(claude.calls("/a") == 1)
-        #expect(claude.calls("/b") == 1)
+        let data = ZeroSubData(accounts: [zs(a.id, age: 30 * 60)])
+        let states = await make(store: store, accounts: [a], zeroSub: data).collectStates()
+        #expect(states[0].snapshot?.stale == true)
+        #expect(states[0].snapshot?.windows.first?.usedPercent == 33)
+        #expect(states[0].problem == "Stand von 13:16")
+        // Stored as the (correct at its time) reading, not as stale.
+        #expect(try store.latestSnapshot(account: a.id)?.stale == false)
     }
 
-    @Test func unchangedZeroSubReadingIsStoredOnce() async throws {
+    @Test func readingFromAnotherDayShowsDate() async throws {
+        let store = try Store(path: ":memory:")
+        let cache = FakeCache(["/a": cached(age: 2 * 86_400)])
+        let states = await make(store: store, cache: cache, accounts: [a]).collectStates()
+        #expect(states[0].snapshot?.stale == true)
+        #expect(states[0].problem == "Stand vom 10.01. 13:46")
+    }
+
+    @Test func claudeCodeCacheIsUsedWithoutZeroSubOrWhenZeroSubFailed() async throws {
+        let store = try Store(path: ":memory:")
+        let cache = FakeCache(["/a": cached(age: 60, pct: 11), "/b": cached(age: 60, pct: 22)])
+        let data = ZeroSubData(accounts: [zs(b.id, age: 30, error: "HTTP 429")])
+        let states = await make(store: store, cache: cache, accounts: [a, b], zeroSub: data).collectStates()
+        #expect(states.prefix(2).map { $0.snapshot?.windows.first?.usedPercent } == [11, 22])
+        #expect(states.prefix(2).map(\.problem) == [nil, nil])
+        #expect(states[0].snapshot?.takenAt == Self.now.addingTimeInterval(-60))
+        #expect(states[0].snapshot?.stale == false)
+    }
+
+    @Test func newerOfZeroSubAndClaudeCodeCacheWins() async throws {
+        let store = try Store(path: ":memory:")
+        let cache = FakeCache(["/a": cached(age: 60, pct: 11), "/b": cached(age: 3600, pct: 22)])
+        let data = ZeroSubData(accounts: [zs(a.id, age: 600, pct: 1), zs(b.id, age: 120, pct: 2)])
+        let states = await make(store: store, cache: cache, accounts: [a, b], zeroSub: data).collectStates()
+        #expect(states.prefix(2).map { $0.snapshot?.windows.first?.usedPercent } == [11, 2])
+    }
+
+    @Test func noLimitDataKeepsLastSnapshotStale() async throws {
+        let store = try Store(path: ":memory:")
+        let old = snap(a.id, at: 5)
+        try store.insert(old)
+        let states = await make(store: store, accounts: [a, b]).collectStates()
+        let problem = "Keine Limit-Daten – Claude einmal nutzen oder Paseo starten"
+        #expect(states.prefix(2).map(\.problem) == [problem, problem])
+        #expect(states[0].snapshot == LimitSnapshot(account: a.id, takenAt: old.takenAt, windows: old.windows, stale: true))
+        #expect(states[1].snapshot == nil)
+    }
+
+    @Test func unchangedReadingsAreStoredOnce() async throws {
         let store = try Store(path: ":memory:")
         let data = ZeroSubData(accounts: [zs(a.id, age: 60)])
-        let r = make(store: store, claude: DenyingClaude(denied: []), accounts: [a], zeroSub: data)
+        let cache = FakeCache(["/b": cached(age: 3600)])
+        let r = make(store: store, cache: cache, accounts: [a, b], zeroSub: data)
         await r.refreshNow()
         await r.refreshNow()
         #expect(try store.snapshots(account: a.id, from: .distantPast, to: .distantFuture).count == 1)
+        #expect(try store.snapshots(account: b.id, from: .distantPast, to: .distantFuture).count == 1)
+        #expect(cache.reads == 4)
     }
 
     @Test func codexPrefersNewerZeroSubReadingAndUsesLabel() async throws {
@@ -176,7 +215,7 @@ struct RefresherTests {
         let log = snap(codexID, at: Self.now.timeIntervalSince1970 - 600)
         try store.insert(log)
         let newer = ZeroSubData(accounts: [zs(codexID, label: "Privat - Codex", age: 60, pct: 70)])
-        var states = await make(store: store, claude: FakeClaude(results: [:]), accounts: [], zeroSub: newer).collectStates()
+        var states = await make(store: store, accounts: [], zeroSub: newer).collectStates()
         #expect(states.map(\.name) == ["Privat - Codex"])
         #expect(states[0].snapshot?.windows.first?.usedPercent == 70)
         #expect(states[0].snapshot?.takenAt == Self.now.addingTimeInterval(-60))
@@ -184,13 +223,13 @@ struct RefresherTests {
         let older = ZeroSubData(accounts: [zs(codexID, age: 3600, pct: 1)])
         let store2 = try Store(path: ":memory:")
         try store2.insert(log)
-        states = await make(store: store2, claude: FakeClaude(results: [:]), accounts: [], zeroSub: older).collectStates()
+        states = await make(store: store2, accounts: [], zeroSub: older).collectStates()
         #expect(states[0].snapshot == log)
 
         let failed = ZeroSubData(accounts: [zs(codexID, age: 1, error: "boom", pct: 1)])
         let store3 = try Store(path: ":memory:")
         try store3.insert(log)
-        states = await make(store: store3, claude: FakeClaude(results: [:]), accounts: [], zeroSub: failed).collectStates()
+        states = await make(store: store3, accounts: [], zeroSub: failed).collectStates()
         #expect(states[0].snapshot == log)
     }
 
@@ -206,7 +245,7 @@ struct RefresherTests {
         ])
         let g = AccountID(provider: .gemini, key: "antigravity")
         let gemini = FakeProvider(account: g, name: "Gemini", result: .success(snap(g, at: 3)))
-        let states = await make(store: store, claude: FakeClaude(results: ["/a": .success(snap(a.id))]),
+        let states = await make(store: store, cache: FakeCache(["/a": cached(age: 60)]),
                                 accounts: [a], extra: [gemini], zeroSub: data).collectStates()
         #expect(states.map(\.account) == [a.id, codexID, managed, silent, g])
         #expect(states[2].name == "me@example.com")
@@ -217,69 +256,12 @@ struct RefresherTests {
         #expect(states[3].problem == "Noch keine Limits")
     }
 
-    @Test @MainActor func tokenExpiredKeepsLastSnapshotStaleWithProblem() async throws {
-        let store = try Store(path: ":memory:")
-        let old = snap(a.id, at: 5)
-        try store.insert(old)
-        let fresh = snap(b.id, at: 9, pct: 42)
-        let claude = FakeClaude(results: ["/a": .failure(.tokenExpired), "/b": .success(fresh)])
-        let r = make(store: store, claude: claude, accounts: [a, b])
-        let sink = CapturingSink()
-        await r.start(sink: sink, interval: .seconds(3600))
-        await r.refreshNow()
-        await r.stop()
-        let states = try #require(sink.updates.last)
-        #expect(states.map(\.account) == [a.id, b.id, AccountID(provider: .codex, key: "codex")])
-        #expect(states[0].problem == "Login abgelaufen – Claude einmal starten")
-        #expect(states[0].snapshot == LimitSnapshot(account: a.id, takenAt: old.takenAt, windows: old.windows, stale: true))
-        #expect(states[1].problem == nil)
-        #expect(states[1].snapshot == fresh)
-        #expect(try store.latestSnapshot(account: b.id) == fresh)
-        #expect(states[2].problem == "Noch keine Codex-Nutzung")
-    }
-
-    @Test func problemTextsPerError() async throws {
-        let store = try Store(path: ":memory:")
-        let c = ClaudeAccount(configDir: "/c", name: "C")
-        let d = ClaudeAccount(configDir: "/d", name: "D")
-        let claude = FakeClaude(results: ["/a": .failure(.noCredentials), "/b": .failure(.http(429)),
-                                           "/c": .failure(.http(500)), "/d": .failure(.badResponse)])
-        let r = make(store: store, claude: claude, accounts: [a, b, c, d])
-        let states = await r.collectStates()
-        #expect(states.prefix(4).map(\.problem) == ["Nicht angemeldet", "Abfrage gedrosselt",
-                                                    "Abfrage fehlgeschlagen", "Abfrage fehlgeschlagen"])
-        #expect(states[0].snapshot == nil)
-    }
-
-    @Test @MainActor func deniedKeychainIsOnlyRetriedOnManualRefresh() async throws {
-        let store = try Store(path: ":memory:")
-        let claude = DenyingClaude(denied: ["/a"])
-        let r = make(store: store, claude: claude, accounts: [a, b])
-        let sink = CapturingSink()
-        await r.start(sink: sink, interval: .seconds(3600))
-        while sink.cyclesStarted == 0 { await Task.yield() }   // the loop's first cycle is running
-        await r.refreshNow()
-        await r.refreshNow()
-        #expect(claude.calls("/a") == 1)                 // denied once, then skipped by automatic cycles
-        #expect(claude.calls("/b") >= 2)
-        #expect(sink.updates.last?[0].problem == "Schlüsselbund-Zugriff verweigert – im Popup erneut versuchen")
-        await r.refreshNow(manual: true)
-        #expect(claude.calls("/a") == 2)                 // manual refresh asks the keychain again
-        claude.allow("/a")
-        await r.refreshNow(manual: true)
-        #expect(claude.calls("/a") == 3)
-        #expect(sink.updates.last?[0].problem == nil)
-        await r.refreshNow()
-        #expect(claude.calls("/a") == 4)                 // allowed again: automatic cycles fetch it
-        await r.stop()
-    }
-
     @Test func codexStateComesFromStoreAndIsNotReinserted() async throws {
         let store = try Store(path: ":memory:")
         let codexID = AccountID(provider: .codex, key: "codex")
         let s = snap(codexID, at: 7)
         try store.insert(s)
-        let r = make(store: store, claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, accounts: [])
         let states = await r.collectStates()
         #expect(states.count == 1)
         #expect(states[0].name == "Codex")
@@ -294,7 +276,7 @@ struct RefresherTests {
         let ok = FakeProvider(account: g, name: "Gemini", result: .success(snap(g, at: 3)))
         let g2 = AccountID(provider: .gemini, key: "other")
         let bad = FakeProvider(account: g2, name: "Other", result: .failure(Described()))
-        let r = make(store: store, claude: FakeClaude(results: [:]), accounts: [], extra: [ok, bad])
+        let r = make(store: store, accounts: [], extra: [ok, bad])
         let states = await r.collectStates()
         #expect(states.map(\.name) == ["Codex", "Gemini", "Other"])
         #expect(states[1].problem == nil)
@@ -305,7 +287,7 @@ struct RefresherTests {
     @Test @MainActor func slowExtraProviderDoesNotDelayFirstPush() async throws {
         let store = try Store(path: ":memory:")
         let slow = SlowProvider(delay: .milliseconds(300))
-        let r = make(store: store, claude: FakeClaude(results: [:]), accounts: [], extra: [slow])
+        let r = make(store: store, accounts: [], extra: [slow])
         let sink = CapturingSink()
         await r.start(sink: sink, interval: .seconds(3600))
         while sink.indexingFlags.count < 2 { await Task.yield() }   // the loop's first cycle is done…
@@ -324,9 +306,9 @@ struct RefresherTests {
 
     @Test func indexerFailureDoesNotAbortCycle() async throws {
         let store = try Store(path: ":memory:")
-        let fresh = snap(a.id, at: 9)
+        let fresh = LimitSnapshot(account: a.id, takenAt: cached(age: 60).fetchedAt, windows: cached(age: 60).windows, stale: false)
         let r = make(store: store, indexer: CountingIndexer(fail: true),
-                     claude: FakeClaude(results: ["/a": .success(fresh)]), accounts: [a])
+                     cache: FakeCache(["/a": cached(age: 60)]), accounts: [a])
         let states = await r.collectStates()
         #expect(states[0].snapshot == fresh)
     }
@@ -334,7 +316,7 @@ struct RefresherTests {
     @Test @MainActor func stopWaitsForInFlightCycleAndSilencesSink() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()
-        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, indexer: indexer, accounts: [])
         let sink = CapturingSink()
         await r.start(sink: sink, interval: .seconds(3600))
         while indexer.runs == 0 { await Task.yield() }   // cycle is now indexing (100 ms)
@@ -346,12 +328,12 @@ struct RefresherTests {
 
     @Test @MainActor func limitsArePushedBeforeIndexingThenTotalsAfter() async throws {
         let store = try Store(path: ":memory:")
-        let fresh = snap(a.id, at: 9)
+        let fresh = LimitSnapshot(account: a.id, takenAt: cached(age: 60).fetchedAt, windows: cached(age: 60).windows, stale: false)
         let event = UsageEvent(id: "e", provider: .claude, model: "claude-opus-5-5",
                                timestamp: Self.now.addingTimeInterval(-60),
                                tokens: TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0))
         let r = make(store: store, indexer: InsertingIndexer(store: store, event: event),
-                     claude: FakeClaude(results: ["/a": .success(fresh)]), accounts: [a])
+                     cache: FakeCache(["/a": cached(age: 60)]), accounts: [a])
         let sink = CapturingSink()
         await r.start(sink: sink, interval: .seconds(3600))
         await r.refreshNow()
@@ -372,7 +354,7 @@ struct RefresherTests {
         try store.insert([UsageEvent(id: "e", provider: .claude, model: "claude-opus-5-5",
                                      timestamp: Self.now.addingTimeInterval(-60),
                                      tokens: TokenUsage(input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0))])
-        let r = make(store: store, indexer: CountingIndexer(), claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, indexer: CountingIndexer(), accounts: [])
         let sink = CapturingSink()
         await r.start(sink: sink, interval: .seconds(3600))
         await r.refreshNow()
@@ -390,7 +372,7 @@ struct RefresherTests {
     @Test @MainActor func refreshNowAfterStopRunsNoCycle() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()
-        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, indexer: indexer, accounts: [])
         await r.stop()
         await r.refreshNow()
         #expect(indexer.runs == 0)
@@ -399,7 +381,7 @@ struct RefresherTests {
     @Test @MainActor func startAfterStopRunsNoCycle() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()
-        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, indexer: indexer, accounts: [])
         let sink = CapturingSink()
         await r.stop()
         await r.start(sink: sink, interval: .seconds(3600))
@@ -411,7 +393,7 @@ struct RefresherTests {
     @Test func concurrentRefreshesRunIndexerOnce() async throws {
         let store = try Store(path: ":memory:")
         let indexer = CountingIndexer()
-        let r = make(store: store, indexer: indexer, claude: FakeClaude(results: [:]), accounts: [])
+        let r = make(store: store, indexer: indexer, accounts: [])
         async let x: Void = r.refreshNow()
         async let y: Void = r.refreshNow()
         _ = await (x, y)

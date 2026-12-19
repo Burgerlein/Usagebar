@@ -4,7 +4,7 @@ import UsagebarCore
 
 @main
 struct UsagebarApp: App {
-    /// `--preview`: fake data, no refresher/keychain/logs, popover content also shown in a normal window.
+    /// `--preview`: fake data, no refresher/logs, popover content also shown in a normal window.
     static let isPreview = CommandLine.arguments.contains("--preview") || startsOnStats
     /// `--preview-stats`: like `--preview`, but the preview window opens on the statistics view.
     static let startsOnStats = CommandLine.arguments.contains("--preview-stats")

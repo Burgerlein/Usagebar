@@ -29,11 +29,6 @@ public protocol LimitProvider: Sendable {
 public protocol LogIndexing: Sendable { func run() async throws -> Int }
 extension LogIndexer: LogIndexing {}
 
-public protocol ClaudeLimitsFetching: Sendable {
-    func fetch(_ account: ClaudeAccount, now: Date) async throws -> LimitSnapshot
-}
-extension ClaudeLimitsClient: ClaudeLimitsFetching {}
-
 /// Runs one refresh cycle (fetch limits → store snapshots → push → index logs → push again),
 /// every `interval` and on demand. Limits are pushed before indexing so a long first index (~1 min)
 /// does not leave the popover empty. Concurrent `refreshNow()` calls share one in-flight cycle.
@@ -41,11 +36,12 @@ public actor Refresher {
     private let indexer: any LogIndexing
     private let store: Store
     private let aggregator: Aggregator
-    private let claude: any ClaudeLimitsFetching
+    private let claudeCache: any ClaudeCachedUsageReading
     private var accounts: [ClaudeAccount]
     private let extraProviders: [any LimitProvider]
     private let zeroSub: @Sendable () -> ZeroSubData
     private let now: @Sendable () -> Date
+    private let calendar: Calendar
 
     private var sink: RefreshSink?
     private var inFlight: Task<Void, Never>?
@@ -54,38 +50,34 @@ public actor Refresher {
     private var stopped = false
     /// Last successfully computed totals; reused when a totals query fails.
     private var lastTotals: Totals?
-    /// Config dirs whose keychain access was denied. Automatic cycles skip them (no prompt every 5 min);
-    /// only a manual refresh asks the keychain again.
-    private var keychainDenied: Set<String> = []
-    /// A manual refresh asked to retry denied accounts; consumed by the next cycle that starts.
-    private var retryDenied = false
     private var lastExtraStates: [AccountState]?
 
     private static let codexID = AccountID(provider: .codex, key: "codex")
-    /// A ZeroSub reading at most this old replaces Usagebar's own Claude usage request.
-    static let zeroSubMaxAge: TimeInterval = 600
+    /// A Claude limit reading older than this is shown as stale ("Stand von …").
+    static let claudeMaxAge: TimeInterval = 15 * 60
 
     public init(indexer: any LogIndexing, store: Store, aggregator: Aggregator,
-                claude: any ClaudeLimitsFetching, accounts: [ClaudeAccount],
+                claudeCache: any ClaudeCachedUsageReading, accounts: [ClaudeAccount],
                 extraProviders: [any LimitProvider],
                 zeroSub: @escaping @Sendable () -> ZeroSubData = { ZeroSubData() },
-                now: @escaping @Sendable () -> Date = Date.init) {
+                now: @escaping @Sendable () -> Date = Date.init,
+                calendar: Calendar = .current) {
         self.indexer = indexer; self.store = store; self.aggregator = aggregator
-        self.claude = claude; self.accounts = accounts; self.extraProviders = extraProviders
+        self.claudeCache = claudeCache; self.accounts = accounts; self.extraProviders = extraProviders
         self.zeroSub = zeroSub
         self.now = now
+        self.calendar = calendar
     }
 
-    /// `manual`: user-triggered; also retries accounts whose keychain access was denied.
+    /// `manual`: user-triggered; self-throttling providers fetch anyway. A request that arrives while a cycle
+    /// runs joins that cycle.
     public func refreshNow(manual: Bool = false) async {
         if stopped { return }
-        if manual { retryDenied = true }
         if let running = inFlight {
             await running.value
-            // The joined cycle may have started before this manual request and skipped denied accounts.
-            guard manual, retryDenied, !keychainDenied.isEmpty, !stopped else { return }
+            return
         }
-        let task = Task { await self.runCycle() }
+        let task = Task { await self.runCycle(manual: manual) }
         inFlight = task
         await task.value
         if inFlight == task { inFlight = nil }
@@ -119,17 +111,15 @@ public actor Refresher {
 
     // MARK: - Cycle
 
-    private func runCycle() async {
-        let retry = retryDenied
-        retryDenied = false
+    private func runCycle(manual: Bool) async {
         if let sink { await sink.cycleStarted() }
         let taken = now()
         let zs = zeroSub()
-        let claudeStates = await fetchClaude(taken, retryDenied: retry, zeroSub: zs)
+        let claudeStates = claudeStates(taken, zeroSub: zs)
         // Extra providers can be slow (agy takes ~10 s): they run alongside the index and the first push shows
         // their previous state.
         await push(claudeStates + codexStates(zs) + pendingExtraStates(), at: taken, isIndexing: true)
-        async let extras = fetchExtra(taken, manual: retry)
+        async let extras = fetchExtra(taken, manual: manual)
         _ = try? await indexer.run()
         let extraStates = await extras
         lastExtraStates = extraStates
@@ -143,39 +133,49 @@ public actor Refresher {
         if let sink { await sink.update(accounts: states, totals: totals, at: at, isIndexing: isIndexing) }
     }
 
-    /// A fresh, error-free ZeroSub reading is used as is (no keychain, no request); otherwise the account's
-    /// usage is requested with its own OAuth token.
-    private func fetchClaude(_ at: Date, retryDenied: Bool, zeroSub: ZeroSubData) async -> [AccountState] {
-        let accounts = self.accounts
-        let claude = self.claude
-        let skipped = retryDenied ? [] : keychainDenied
-        let fromZeroSub: [Int: LimitSnapshot] = Dictionary(uniqueKeysWithValues: accounts.enumerated().compactMap { i, account in
-            guard let reading = zeroSub.account(for: account.id)?.reading, reading.error == nil,
-                  !reading.windows.isEmpty, at.timeIntervalSince(reading.fetchedAt) <= Self.zeroSubMaxAge else { return nil }
-            return (i, reading.snapshot(account: account.id))
-        })
-        let results = await withTaskGroup(of: (Int, Result<LimitSnapshot, any Error>).self) { group in
-            for (i, account) in accounts.enumerated() {
-                group.addTask {
-                    if let snapshot = fromZeroSub[i] { return (i, .success(snapshot)) }
-                    if skipped.contains(account.configDir) { return (i, .failure(ClaudeLimitsError.keychainDenied)) }
-                    return (i, await Result { try await claude.fetch(account, now: at) })
-                }
+    /// Per account the newer of its error-free ZeroSub reading and Claude Code's own cached usage
+    /// (`.claude.json`); local files only. Readings older than `claudeMaxAge` are shown stale.
+    private func claudeStates(_ at: Date, zeroSub: ZeroSubData) -> [AccountState] {
+        accounts.map { account in
+            var candidates: [(fetchedAt: Date, windows: [LimitWindow])] = []
+            if let reading = zeroSub.account(for: account.id)?.reading, reading.error == nil, !reading.windows.isEmpty {
+                candidates.append((reading.fetchedAt, reading.windows))
             }
-            var out: [Int: Result<LimitSnapshot, any Error>] = [:]
-            for await (i, r) in group { out[i] = r }
-            return out
-        }
-        for (i, account) in accounts.enumerated() where fromZeroSub[i] == nil {
-            if case .failure(ClaudeLimitsError.keychainDenied) = results[i]! {
-                keychainDenied.insert(account.configDir)
-            } else {
-                keychainDenied.remove(account.configDir)
+            if let cached = claudeCache.read(account), !cached.windows.isEmpty {
+                candidates.append((cached.fetchedAt, cached.windows))
             }
+            // `max(by:)` keeps the first of equal maxima: on a tie ZeroSub wins.
+            guard let best = candidates.max(by: { $0.fetchedAt < $1.fetchedAt }) else {
+                let last = (try? store.latestSnapshot(account: account.id)) ?? nil
+                return AccountState(
+                    account: account.id, name: account.name,
+                    snapshot: last.map { LimitSnapshot(account: $0.account, takenAt: $0.takenAt, windows: $0.windows, stale: true) },
+                    problem: "Keine Limit-Daten – Claude einmal nutzen oder Paseo starten")
+            }
+            let snapshot = LimitSnapshot(account: account.id, takenAt: best.fetchedAt, windows: best.windows, stale: false)
+            insertIfNew(snapshot)
+            guard at.timeIntervalSince(best.fetchedAt) > Self.claudeMaxAge else {
+                return AccountState(account: account.id, name: account.name, snapshot: snapshot, problem: nil)
+            }
+            return AccountState(
+                account: account.id, name: account.name,
+                snapshot: LimitSnapshot(account: account.id, takenAt: best.fetchedAt, windows: best.windows, stale: true),
+                problem: asOfText(best.fetchedAt, now: at))
         }
-        return accounts.enumerated().map { i, account in
-            state(account: account.id, name: account.name, result: results[i]!) { Self.claudeProblem($0) }
+    }
+
+    /// "Stand von 13:05" for today, else "Stand vom 17.12. 13:05".
+    private func asOfText(_ date: Date, now: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        if calendar.isDate(date, inSameDayAs: now) {
+            f.dateFormat = "HH:mm"
+            return "Stand von \(f.string(from: date))"
         }
+        f.dateFormat = "dd.MM. HH:mm"
+        return "Stand vom \(f.string(from: date))"
     }
 
     /// Previous cycle's extra states, else the last stored snapshot without a problem.
@@ -216,7 +216,7 @@ public actor Refresher {
         }
     }
 
-    /// ZeroSub readings may repeat across cycles; store each one once.
+    /// ZeroSub and Claude Code readings repeat across cycles; store each one once.
     private func insertIfNew(_ snapshot: LimitSnapshot) {
         let last = (try? store.latestSnapshot(account: snapshot.account)) ?? nil
         if last?.takenAt != snapshot.takenAt { try? store.insert(snapshot) }
@@ -249,16 +249,6 @@ public actor Refresher {
             }
         }
         return states
-    }
-
-    private static func claudeProblem(_ error: any Error) -> String {
-        switch error as? ClaudeLimitsError {
-        case .tokenExpired: "Login abgelaufen – Claude einmal starten"
-        case .noCredentials: "Nicht angemeldet"
-        case .keychainDenied: "Schlüsselbund-Zugriff verweigert – im Popup erneut versuchen"
-        case .http(429): "Abfrage gedrosselt"
-        default: "Abfrage fehlgeschlagen"
-        }
     }
 }
 
