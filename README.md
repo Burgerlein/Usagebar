@@ -4,9 +4,7 @@ Menüleisten-App für macOS, die zeigt, was deine KI-Abos heute **als API-Gegenw
 jeder Account an seinem **5‑Stunden‑ und Wochenlimit** ist. Für mehrere Claude-Accounts, Codex und Gemini (über
 Antigravity).
 
-[![Usagebar – Video ansehen](docs/media/usagebar-brag.jpg)](docs/media/usagebar-brag.mp4)
-
-<sub>▶︎ Klick aufs Bild für das 20-Sekunden-Video.</sub>
+https://github.com/user-attachments/assets/ac0bee3e-034d-438e-815d-3006366a38ff
 
 | Popup | Verlauf & Statistik |
 |---|---|
