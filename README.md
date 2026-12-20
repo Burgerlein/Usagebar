@@ -4,6 +4,10 @@ Menüleisten-App für macOS, die zeigt, was deine KI-Abos heute **als API-Gegenw
 jeder Account an seinem **5‑Stunden‑ und Wochenlimit** ist. Für mehrere Claude-Accounts, Codex und Gemini (über
 Antigravity).
 
+[![Usagebar – Video ansehen](docs/media/usagebar-brag.jpg)](docs/media/usagebar-brag.mp4)
+
+<sub>▶︎ Klick aufs Bild für das 20-Sekunden-Video.</sub>
+
 | Popup | Verlauf & Statistik |
 |---|---|
 | ![Popup](docs/images/popup.png) | ![Statistik](docs/images/statistik.png) |
@@ -72,3 +76,7 @@ swift test
   Limit-Quellen, Aggregation, Refresher.
 - `Sources/Usagebar` – SwiftUI-App (`MenuBarExtra`, Swift Charts).
 - `docs/superpowers/` – Design-Dokument, Umsetzungsplan, Antigravity-Recherche.
+
+## Lizenz
+
+[MIT](LICENSE)
